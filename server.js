@@ -409,12 +409,15 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   });
 
   // chấm công của tôi
+  // Tiền ca đang làm: theo giờ thì chạy theo thời gian, theo ca thì tiền cố định của ca, theo tháng thì không có.
+  const liveOf = open => { const m = open && memberOf(open.user_id, open.branch_id); if (!m || m.pay_type === 'thang') return null;
+    return m.pay_type === 'gio' ? { type: 'gio', rate: m.rate } : { type: 'ca', amount: shiftOf(open.shift_id)?.pay || m.rate }; };
   R('GET', '/api/today', ({ user }) => {
     const t = now(), today = dateStr(t), brs = staffBranches(user.id), open = openOf(user.id) || null;
     const shifts = q(`select r.id roster_id, r.status, sh.id shift_id, sh.name, sh.start, sh.end, sh.branch_id, b.name branch_name from roster r join shifts sh on sh.id = r.shift_id join branches b on b.id = sh.branch_id where r.user_id = ? and r.date = ? order by sh.start`, user.id, today);
     const ref = open?.branch_id ?? shifts[0]?.branch_id ?? brs[0]?.id, rs = ref ? S(ref) : BRANCH_SETTINGS;
     return { now: t.toISOString(), date: today, shifts, multi: brs.length > 1, checkins: q('select c.*, sh.name shift_name from checkins c left join shifts sh on sh.id = c.shift_id where c.user_id = ? and c.date = ? order by c.id', user.id, today), open,
-      gps_required: brs.some(b => hasGps(S(b.id))), radius: hasGps(rs) ? Number(rs.radius) : 0 };
+      gps_required: brs.some(b => hasGps(S(b.id))), radius: hasGps(rs) ? Number(rs.radius) : 0, live: liveOf(open) };
   });
   R('POST', '/api/clock', ({ user, body }) => { const open = openOf(user.id); return open ? clockOut(open, body) : clockIn(user, body); });
   R('POST', '/api/chamthay', c => {

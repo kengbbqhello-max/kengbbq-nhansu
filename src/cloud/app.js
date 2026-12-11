@@ -367,12 +367,15 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
 
   // chấm công của tôi
+  // Tiền ca đang làm: theo giờ thì chạy theo thời gian, theo ca thì tiền cố định của ca, theo tháng thì không có.
+  const liveOf = async open => { const m = open && await memberOf(open.user_id, open.branch_id); if (!m || m.pay_type === 'thang') return null;
+    return m.pay_type === 'gio' ? { type: 'gio', rate: m.rate } : { type: 'ca', amount: (await shiftOf(open.shift_id))?.pay || m.rate }; };
   R('GET', '/api/today', async ({ user }) => {
     const t = now(), today = dateStr(t), brs = await staffBranches(user.id), open = await openOf(user.id) || null;
     const shifts = await q(`select r.id roster_id, r.status, sh.id shift_id, sh.name, sh.start, sh."end", sh.branch_id, b.name branch_name from nv_roster r join nv_shifts sh on sh.id = r.shift_id join nv_branches b on b.id = sh.branch_id where r.user_id = ? and r.date = ? order by sh.start`, user.id, today);
     const ref = open?.branch_id ?? shifts[0]?.branch_id ?? brs[0]?.id, rs = ref ? await S(ref) : BRANCH_SETTINGS;
     return { now: t.toISOString(), date: today, shifts, multi: brs.length > 1, checkins: await q('select c.*, sh.name shift_name from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = ? and c.date = ? order by c.id', user.id, today), open,
-      gps_required: await asome(brs, async b => hasGps(await S(b.id))), radius: hasGps(rs) ? Number(rs.radius) : 0 };
+      gps_required: await asome(brs, async b => hasGps(await S(b.id))), radius: hasGps(rs) ? Number(rs.radius) : 0, live: await liveOf(open) };
   });
   R('POST', '/api/clock', async ({ user, body }) => { const open = await openOf(user.id); return open ? await clockOut(open, body) : await clockIn(user, body); });
   R('POST', '/api/chamthay', async c => {

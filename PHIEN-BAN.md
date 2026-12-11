@@ -44,3 +44,7 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - Mỗi ca một màu riêng (8 màu theo mã ca) trên Xếp ca tuần, Lịch ca, Đăng ký ca, Tổng quan, Ca làm. Sửa lỗi lưới Xếp ca tuần / Chấm vào thay bị trống (từ v3).
 
 - Đã duyệt (2026-12-11): ca có màu riêng + sửa lưới Xếp ca trống. Bản sao: keng-nv-mau-ca-backup.
+
+- Chấm công (web nhân viên): thêm "Tiền đang làm trong ca" chạy live mỗi giây khi đang trong ca (trả theo giờ), hiện tiền cố định của ca nếu trả theo ca, ẩn nếu trả theo tháng. Chỉ để tham khảo, lương thật vẫn lấy từ bảng lương.
+
+- Đã duyệt (2026-12-11), chờ deploy chung: thêm tiền live trong ca. Bản sao: keng-nv-live-money-backup.

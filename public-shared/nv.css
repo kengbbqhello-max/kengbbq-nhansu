@@ -181,3 +181,5 @@ body.has-side .branch-bar { margin-left: var(--side); max-width: none; }
 .chip.on[class*="shc"], .chip.free[class*="shc"] { background: var(--sc); color: #fff; border: 1px solid rgba(255, 255, 255, .3); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3); }
 .chip[class*="shc"]:not(.on):not(.free) { background: var(--sct); color: var(--sc); border: 1.5px solid var(--sc); }
 .frees i[class*="shc"] { background: var(--sct); color: var(--sc); border: 1px solid var(--sc); }
+
+.hc-live { margin: 6px 0 2px; text-align: center; } .hc-live small { display: block; opacity: .8; font-size: .78rem; } .hc-live b { font-size: 1.5rem; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
