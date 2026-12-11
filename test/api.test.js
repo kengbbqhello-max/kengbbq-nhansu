@@ -246,6 +246,9 @@ test('góp ý cho Tổng: nhân viên chọn chi nhánh để gửi, chỉ admin
   const list = (await admin.get('/api/feedback')).data; assert.equal(list.length, 1); assert.equal(list[0].branch_name, opts[1].name);
   assert.equal((await admin.post('/api/feedback/' + list[0].id + '/status', { status: 'daxuly' })).status, 200);
   assert.equal((await admin.get('/api/feedback')).data[0].status, 'daxuly');
+  const mine = (await huong.get('/api/feedback/mine')).data; assert.equal(mine.length, 1); assert.equal(mine[0].read, true);   // Hương thấy lịch sử của mình và trạng thái đã đọc
+  assert.equal((await lan.get('/api/feedback/mine')).data.length, 0);                                       // Lan không thấy góp ý của Hương
+  assert.equal((await ql1.get('/api/feedback/mine')).status, 403);
   assert.equal((await ql1.get('/api/feedback')).status, 403);                                             // quản lý chi nhánh không thấy
   assert.equal((await ql1.post('/api/feedback/' + list[0].id + '/status', { status: 'moi' })).status, 403);
   assert.equal((await huong.get('/api/feedback')).status, 403);                                           // nhân viên cũng không đọc được

@@ -48,3 +48,5 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - Chấm công (web nhân viên): thêm "Tiền đang làm trong ca" chạy live mỗi giây khi đang trong ca (trả theo giờ), hiện tiền cố định của ca nếu trả theo ca, ẩn nếu trả theo tháng. Chỉ để tham khảo, lương thật vẫn lấy từ bảng lương.
 
 - Đã duyệt (2026-12-11), chờ deploy chung: thêm tiền live trong ca. Bản sao: keng-nv-live-money-backup.
+
+- Mục Góp ý (web nhân viên): thêm "Lịch sử góp ý của bạn" kèm trạng thái Đã đọc / Chưa đọc (đã đọc khi quản lý chuỗi đánh dấu Đã xem hoặc Đã xử lý). Sửa ngày giờ góp ý hiển thị theo giờ Việt Nam.

@@ -350,7 +350,7 @@ async function critCard(box) {
 const FB = { moi: ['Mới', 'badge accent'], daxem: ['Đã xem', 'badge'], daxuly: ['Đã xử lý', 'badge ok'] };
 export async function gopY(el) {
   const list = await api('/api/feedback'), n = list.filter(f => f.status === 'moi').length;
-  const card = f => `<div class="card"><div style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap"><div><b>${esc(f.name)}</b> <span class="muted">· ${esc(f.branch_name)} · ${dmyFull(f.created_at.slice(0, 10))} ${hhmm(f.created_at)}</span></div>
+  const card = f => `<div class="card"><div style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap"><div><b>${esc(f.name)}</b> <span class="muted">· ${esc(f.branch_name)} · ${dmyFull(new Date(new Date(f.created_at).getTime() + 7 * 3600e3).toISOString().slice(0, 10))} ${hhmm(f.created_at)}</span></div>
     <span class="${FB[f.status][1]}">${FB[f.status][0]}</span></div><p style="white-space:pre-wrap;margin:10px 0">${esc(f.content)}</p>
     <div class="row-btn">${Object.keys(FB).filter(k => k !== f.status).map(k => `<button class="sm" data-f="${f.id}" data-s="${k}">Đánh dấu ${FB[k][0].toLowerCase()}</button>`).join('')}</div></div>`;
   el.innerHTML = `<div class="page-head"><h1>Góp ý của nhân viên</h1><span class="muted">${list.length} góp ý${n ? ' · ' + n + ' chưa xem' : ''}</span></div>

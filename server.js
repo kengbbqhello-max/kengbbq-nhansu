@@ -710,6 +710,12 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   });
   // góp ý cho Tổng: nhân viên gửi, chỉ admin quản lý chuỗi (không gắn chi nhánh nào) mới xem
   const chainOnly = u => { if (u.role !== 'admin' || u.branch_id) throw bad('Bạn không có quyền xem góp ý', 403); };
+  // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
+  R('GET', '/api/feedback/mine', ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
+    return q('select f.id, f.content, f.created_at, f.status != \'moi\' as read, b.name branch_name from feedback f join branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc', user.id).map(r => ({ ...r, read: !!r.read })); });
+  // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
+  R('GET', '/api/feedback/mine', ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
+    return q("select f.id, f.content, f.created_at, f.status <> 'moi' as read, b.name branch_name from feedback f join branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc", user.id).map(r => ({ ...r, read: !!r.read })); });
   R('GET', '/api/feedback/options', ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403); return staffBranches(user.id).map(b => ({ id: b.id, name: b.name })); });
   R('POST', '/api/feedback', ({ user, body }) => {
     if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
@@ -956,7 +962,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   }
 
   // ---------- máy chủ: mỗi web một cổng, một thư mục giao diện, dùng chung public-shared ----------
-  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json' };
+  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.json': 'application/json' };
   const DIRS = { admin: ['public-admin', 'public-shared'], staff: ['public-staff', 'public-shared'] };
   function serveStatic(url, res, site) {
     const p = decodeURIComponent(url.pathname) === '/' ? '/index.html' : decodeURIComponent(url.pathname);

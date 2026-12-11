@@ -668,6 +668,12 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   // góp ý cho Tổng: nhân viên gửi, chỉ admin quản lý chuỗi (không gắn chi nhánh nào) mới xem
   const chainOnly = u => { if (u.role !== 'admin' || u.branch_id) throw bad('Bạn không có quyền xem góp ý', 403); };
+  // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
+  R('GET', '/api/feedback/mine', async ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
+    return (await q('select f.id, f.content, f.created_at, f.status != \'moi\' as read, b.name branch_name from nv_feedback f join nv_branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc', user.id)).map(r => ({ ...r, read: !!r.read })); });
+  // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
+  R('GET', '/api/feedback/mine', async ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
+    return (await q("select f.id, f.content, f.created_at, f.status <> 'moi' as read, b.name branch_name from nv_feedback f join nv_branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc", user.id)).map(r => ({ ...r, read: !!r.read })); });
   R('GET', '/api/feedback/options', async ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403); return (await staffBranches(user.id)).map(b => ({ id: b.id, name: b.name })); });
   R('POST', '/api/feedback', async ({ user, body }) => {
     if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);

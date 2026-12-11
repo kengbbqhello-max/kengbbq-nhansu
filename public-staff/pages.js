@@ -132,13 +132,15 @@ async function requestForm(type, done) {
 
 // Gửi góp ý cho Tổng: chỉ quản lý cấp cao xem được.
 export async function gopY(el) {
-  const brs = await api('/api/feedback/options');
+  const [brs, mine] = await Promise.all([api('/api/feedback/options'), api('/api/feedback/mine')]);
   el.innerHTML = `<div class="page-head"><h1>Gửi góp ý cho Tổng</h1></div>
     <div class="card"><form id="fb">
       <p><label>Góp ý về chi nhánh</label><select id="fbBr">${brs.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></p>
       <p><label>Nội dung góp ý</label><textarea id="fbText" rows="8" placeholder="Bạn muốn chia sẻ điều gì với Kẻng?" required></textarea></p>
       <button class="primary" style="width:100%">${ic('send')} Gửi góp ý</button></form>
-      <p class="muted" style="margin:14px 0 0">Góp ý của bạn chỉ có quản lý cấp cao xem và ghi nhận. Kẻng luôn lắng nghe và tìm cách để mỗi bạn có một môi trường làm việc phát triển nhất. Cảm ơn bạn đã chia sẻ, mỗi ý kiến đều giúp Kẻng tốt hơn mỗi ngày.</p></div>`;
+      <p class="muted" style="margin:14px 0 0">Góp ý của bạn chỉ có quản lý cấp cao xem và ghi nhận. Kẻng luôn lắng nghe và tìm cách để mỗi bạn có một môi trường làm việc phát triển nhất. Cảm ơn bạn đã chia sẻ, mỗi ý kiến đều giúp Kẻng tốt hơn mỗi ngày.</p></div>
+    <div class="card"><h2>${gi('clipboard')} Lịch sử góp ý của bạn</h2>${mine.length ? `<ul class="list">${mine.map(f => `<li><div style="flex:1;min-width:0"><div class="muted">${dmyFull(new Date(new Date(f.created_at).getTime() + 7 * 3600e3).toISOString().slice(0, 10))} ${hhmm(f.created_at)} · ${esc(shortBr(f.branch_name))}</div><div style="white-space:pre-wrap;margin-top:4px">${esc(f.content)}</div></div>
+      <span class="badge ${f.read ? 'ok' : 'warn'}">${f.read ? 'Đã đọc' : 'Chưa đọc'}</span></li>`).join('')}</ul>` : '<p class="muted">Bạn chưa gửi góp ý nào.</p>'}</div>`;
   $('#fb', el).onsubmit = safe(async e => {
     e.preventDefault(); await post('/api/feedback', { branch_id: $('#fbBr', el).value, content: $('#fbText', el).value });
     toast('Đã gửi góp ý, cảm ơn bạn!'); gopY(el);
