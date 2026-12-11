@@ -97,12 +97,12 @@ export async function bootApp(cfg) {
   let me;
   try { me = await api('/api/auth/me'); } catch { return renderAuth(cfg, (await api('/api/auth/hint').catch(() => ({}))).hint); }
   Object.assign(ctx, { user: me.user, shop: me.shop, roles: me.roles });
-  items = items.filter(i => (!i.chain || (me.user.role === 'admin' && !me.user.branch_id)) && (!i.lead || me.shop.lead?.length)); pageIds = new Set(items.map(i => i.id)); // mục chain: chỉ admin quản lý chuỗi
+  items = items.filter(i => (!i.chain || (me.user.role === 'admin' && !me.user.branch_id)) && (!i.lead || me.shop.lead?.length) && (!i.perm || (me.user.perms || []).includes(i.perm))); pageIds = new Set(items.map(i => i.id)); // mục chain: chỉ admin quản lý chuỗi
   const maxTabs = cfg.maxTabs || 4, noMore = items.length <= maxTabs; // thanh dưới điện thoại: tối đa maxTabs mục, nhiều hơn thì thêm nút "Thêm"
 
   const link = it => `<a href="#/${it.id}" data-id="${it.id}"><span class="ic">${gi(it.icon)}</span><span class="lbl">${esc(it.short || it.label)}</span></a>`;
   const tabs = (cfg.tabOrder || items.map(i => i.id)).map(id => items.find(i => i.id === id)).filter(Boolean).slice(0, maxTabs);
-  const meHtml = `<span class="av" aria-hidden="true">${esc(initials(ctx.user.name))}</span><div><b>${esc(ctx.user.name)}</b>${esc(ctx.user.position || ctx.roles[ctx.user.role])}</div>`;
+  const meHtml = `<span class="av" aria-hidden="true">${esc(initials(ctx.user.name))}</span><div><b>${esc(ctx.user.name)}</b>${esc(ctx.user.position || (ctx.user.level === 'leader' ? 'Leader' : ctx.roles[ctx.user.role]))}</div>`;
   document.body.className = 'has-side';
   document.body.innerHTML = `<aside class="side">${brandHtml()}<nav aria-label="Menu chính">${items.map(link).join('')}</nav>
       ${cfg.pending ? '<a class="alert" id="pendAlert" href="#/duyet" hidden></a>' : ''}

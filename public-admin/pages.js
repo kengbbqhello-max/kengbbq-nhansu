@@ -31,19 +31,20 @@ const hbars = (list, unit) => { const max = Math.max(1, ...list.map(x => x.hours
 let dashDays = 7;
 export async function tongQuan(el) {
   const d = await api('/api/dashboard?days=' + dashDays);
+  const P = k => ctx.user.perms.includes(k); // Leader chỉ thấy phần được phép
   const kpi = (icon, label, val, note, cls = '') => `<div class="tile kpi ${cls}"><div class="kh">${gi(icon)}<span>${label}</span></div><div class="big">${val}</div><div class="muted">${note}</div></div>`;
   el.innerHTML = `<div class="page-head"><h1>Tổng quan</h1><div class="tabs">${[7, 30, 90].map(n => `<button data-n="${n}" class="${n === dashDays ? 'on' : ''}">${n} ngày</button>`).join('')}</div></div>
     <div class="kpis">${kpi('users', 'Đang làm việc', d.working.length, `trong ${d.staff} nhân viên`)}${kpi('clipboard', 'Đã chấm hôm nay', `${d.checked_today}/${d.rostered_today || d.checked_today}`, 'người có ca hôm nay')}
-      ${kpi('alert', 'Đi trễ hôm nay', d.late_today, 'lượt chấm vào trễ', d.late_today ? 'warn' : '')}${d.pending ? kpi('bell', 'Chờ duyệt', d.pending, '<a href="#/duyet">Xem ngay</a>', 'warn') : kpi('checkc', 'Chờ duyệt', 0, 'không có việc tồn')}
-      ${kpi('calendar', 'Đăng ký ca tuần sau', `${d.avail.submitted}/${d.avail.total}`, `<a href="#/xep-ca">Xếp ca</a> tuần ${dmy(d.avail.week)}`)}${kpi('cash', 'Lương tạm tính', vnd(d.cost), 'tháng ' + d.month.slice(5) + '/' + d.month.slice(0, 4))}</div>
+      ${kpi('alert', 'Đi trễ hôm nay', d.late_today, 'lượt chấm vào trễ', d.late_today ? 'warn' : '')}${!P('duyet') ? '' : d.pending ? kpi('bell', 'Chờ duyệt', d.pending, '<a href="#/duyet">Xem ngay</a>', 'warn') : kpi('checkc', 'Chờ duyệt', 0, 'không có việc tồn')}
+      ${kpi('calendar', 'Đăng ký ca tuần sau', `${d.avail.submitted}/${d.avail.total}`, (P('xepca') ? `<a href="#/xep-ca">Xếp ca</a> tuần ${dmy(d.avail.week)}` : `tuần ${dmy(d.avail.week)}`))}${d.cost === null ? '' : kpi('cash', 'Lương tạm tính', vnd(d.cost), 'tháng ' + d.month.slice(5) + '/' + d.month.slice(0, 4))}</div>
     <div class="grid2"><div class="card"><h2>${gi('clock')} Giờ làm theo ngày</h2>${barChart(d.per_day.map(x => ({ label: dmy(x.date), v: x.hours })), 'giờ')}</div>
       <div class="card"><h2>${gi('checkc')} Đúng giờ trong tháng</h2>${donut(d.on_time.on, d.on_time.late)}</div></div>
-    <div class="grid2"><div class="card"><h2>${gi('users')} Đang làm việc</h2>${d.working.length ? `<ul class="list">${d.working.map(w => `<li><span class="av">${esc(initials(w.name))}</span><div><b>${esc(w.name)}</b><div class="muted">${w.shift_name ? `<span class="chip sm on ${shc(w.shift_id)}">${esc(w.shift_name)}</span>` : 'Ngoài ca'} · vào ${hhmm(w.in_at)}${w.late_min ? ` · trễ ${w.late_min} phút` : ''}${w.suspect ? ' · <b class="minus">nghi chấm hộ</b>' : ''}</div></div><button class="sm" data-out="${w.user_id}">Chấm ra</button></li>`).join('')}</ul>` : '<p class="empty">Chưa ai đang làm.</p>'}
-      <p><button class="sm" id="proxyIn">Chấm vào thay nhân viên</button></p></div>
+    <div class="grid2"><div class="card"><h2>${gi('users')} Đang làm việc</h2>${d.working.length ? `<ul class="list">${d.working.map(w => `<li><span class="av">${esc(initials(w.name))}</span><div><b>${esc(w.name)}</b><div class="muted">${w.shift_name ? `<span class="chip sm on ${shc(w.shift_id)}">${esc(w.shift_name)}</span>` : 'Ngoài ca'} · vào ${hhmm(w.in_at)}${w.late_min ? ` · trễ ${w.late_min} phút` : ''}${w.suspect ? ' · <b class="minus">nghi chấm hộ</b>' : ''}</div></div>${P('chamthay') ? `<button class="sm" data-out="${w.user_id}">Chấm ra</button>` : ''}</li>`).join('')}</ul>` : '<p class="empty">Chưa ai đang làm.</p>'}
+      ${ctx.user.perms.includes('chamthay') ? '<p><button class="sm" id="proxyIn">Chấm vào thay nhân viên</button></p>' : ''}</div>
       <div class="card"><h2>${gi('chart')} Giờ làm trong tháng</h2>${hbars(d.top, 'giờ')}</div></div>`;
   $$('[data-n]', el).forEach(b => b.onclick = () => { dashDays = Number(b.dataset.n); tongQuan(el); });
   $$('[data-out]', el).forEach(b => b.onclick = safe(async () => { await post('/api/chamthay', { user_id: Number(b.dataset.out) }); toast('Đã chấm ra'); tongQuan(el); }));
-  $('#proxyIn', el).onclick = safe(async () => {
+  const proxyBtn = $('#proxyIn', el); if (proxyBtn) proxyBtn.onclick = safe(async () => {
     const users = (await api('/api/users')).filter(u => u.active && !d.working.some(w => w.user_id === u.id));
     const m = modal(`<h2>Chấm vào thay</h2><ul class="list pick">${users.map(u => `<li><button data-u="${u.id}"><span class="av">${esc(initials(u.name))}</span>${esc(u.name)}</button></li>`).join('')}</ul><p><button data-close style="width:100%">Đóng</button></p>`, 'dlg-sm');
     $$('[data-u]', m).forEach(b => b.onclick = safe(async () => { await post('/api/chamthay', { user_id: Number(b.dataset.u) }); m.close(); toast('Đã chấm vào'); tongQuan(el); }));
@@ -198,15 +199,16 @@ function slip(item, done) {
 // ---------- nhân viên của chi nhánh đang chọn (nhóm theo chức vụ) ----------
 export async function nhanVien(el) {
   const [list, positions] = await Promise.all([api('/api/users'), api('/api/positions')]), all = ctx.shop.all;
+  const view = !ctx.user.perms.includes('nhanvien'); // Leader chỉ xem, không thấy lương
   const posName = id => positions.find(p => p.id === id)?.name || 'Chưa có chức vụ';
   const order = positions.map(p => p.id), rank = u => { const i = order.indexOf(u.position_id); return i < 0 ? order.length : i; };
   const sorted = [...list].sort((a, b) => b.active - a.active || rank(a) - rank(b) || a.name.localeCompare(b.name));
-  el.innerHTML = `<div class="page-head"><h1>Nhân viên</h1><div class="row-btn"><button id="inv">${ic('qr')} Mời bằng mã QR</button><button class="primary" id="add">${ic('plus')} Thêm nhân viên</button></div></div>
-    <div class="card"><div class="table-wrap"><table><thead><tr><th>Họ tên</th><th>Chức vụ</th><th>Chi nhánh</th><th>Tài khoản</th><th>Ngân hàng, STK</th><th>Kiểu lương</th><th class="num">Mức lương</th><th></th></tr></thead>
+  el.innerHTML = `<div class="page-head"><h1>Nhân viên</h1>${view ? '' : `<div class="row-btn"><button id="inv">${ic('qr')} Mời bằng mã QR</button><button class="primary" id="add">${ic('plus')} Thêm nhân viên</button></div>`}</div>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Họ tên</th><th>Chức vụ</th><th>Chi nhánh</th><th>Tài khoản</th>${view ? '' : '<th>Ngân hàng, STK</th><th>Kiểu lương</th><th class="num">Mức lương</th><th></th>'}</tr></thead>
     <tbody>${sorted.map(u => `<tr class="${u.active ? '' : 'off'}"><td><b>${esc(u.name)}</b><div class="muted">${esc(u.phone)}</div></td><td>${esc(posName(u.position_id))}</td>
       <td>${all && u.branches.length ? `<div class="branch-tags">${u.branches.map(b => `<span class="badge ${b.is_main ? 'main' : ''}" title="${b.is_main ? 'Chi nhánh chính' : 'Làm thêm'}">${esc(b.name.replace(/^Kẻng BBQ /, ''))}</span>`).join('')}</div>` : `<span class="badge ${u.is_main ? 'main' : ''}">${u.is_main ? 'Chi nhánh chính' : 'Chi nhánh phụ'}</span>`}</td><td>${esc(u.username)}</td>
-      <td>${!u.profile ? '<span class="muted">—</span>' : u.bank_acc ? `${esc(u.bank_name)} <b>${esc(u.bank_acc)}</b>` : '<span class="muted">Chưa có</span>'}</td><td>${PAY[u.pay_type]}</td><td class="num">${vnd(u.rate)}${u.pay_type === 'gio' ? '/giờ' : u.pay_type === 'ca' ? '/ca' : '/tháng'}</td>
-      <td class="num">${u.active ? '' : '<span class="badge bad">Đã khóa</span> '}<button class="sm" data-e="${u.id}">Sửa</button></td></tr>`).join('')}</tbody></table></div></div>`;
+      ${view ? '' : `<td>${!u.profile ? '<span class="muted">—</span>' : u.bank_acc ? `${esc(u.bank_name)} <b>${esc(u.bank_acc)}</b>` : '<span class="muted">Chưa có</span>'}</td><td>${PAY[u.pay_type]}</td><td class="num">${vnd(u.rate)}${u.pay_type === 'gio' ? '/giờ' : u.pay_type === 'ca' ? '/ca' : '/tháng'}</td>
+      <td class="num">${u.active ? '' : '<span class="badge bad">Đã khóa</span> '}<button class="sm" data-e="${u.id}">Sửa</button></td>`}</tr>`).join('')}</tbody></table></div></div>`;
   const form = u => {
     const prof = !u || u.profile;
     let dirty = false;
@@ -231,6 +233,7 @@ export async function nhanVien(el) {
       await post('/api/users', { id: u?.id, name: $('#n', d)?.value, phone: $('#ph', d)?.value, username: $('#un', d)?.value, position_id: $('#pos', d).value, pay_type: $('#pt', d).value, rate: $('#rate', d).value || 0,
         bank_name: $('#bn', d)?.value, bank_acc: $('#ba', d)?.value, bank_holder: $('#bh', d)?.value, password: $('#pw', d)?.value, active: u && prof ? $('#act', d).checked : true });
       dirty = false; d.close(); toast('Đã lưu'); nhanVien(el); }); };
+  if (view) return;
   $('#add', el).onclick = () => form(null);
   $$('[data-e]', el).forEach(b => b.onclick = () => form(list.find(u => u.id === Number(b.dataset.e))));
   $('#inv', el).onclick = () => {
@@ -241,15 +244,16 @@ export async function nhanVien(el) {
 
 // ---------- ca làm ----------
 export async function ca(el) {
-  const list = await api('/api/shifts');
-  el.innerHTML = `<div class="page-head"><h1>Ca làm</h1><button class="primary" id="add">${ic('plus')} Thêm ca</button></div>
-    <div class="card"><div class="table-wrap"><table><thead><tr><th>Tên ca</th><th>Giờ làm</th><th class="num">Tiền công mỗi ca</th><th></th></tr></thead><tbody>
-    ${list.map(s => `<tr><td><span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span></td><td>${s.start} – ${s.end}${s.end <= s.start ? ' <span class="badge">qua đêm</span>' : ''}</td><td class="num">${vnd(s.pay)}</td><td class="num"><button class="sm" data-e="${s.id}">Sửa</button> <button class="sm danger" data-d="${s.id}">Xóa</button></td></tr>`).join('') || '<tr><td colspan="4" class="empty">Chưa có ca nào.</td></tr>'}</tbody></table></div>
+  const list = await api('/api/shifts'), view = !ctx.user.perms.includes('ca'); // Leader chỉ xem giờ ca, không thấy tiền công
+  el.innerHTML = `<div class="page-head"><h1>Ca làm</h1>${view ? '' : `<button class="primary" id="add">${ic('plus')} Thêm ca</button>`}</div>
+    <div class="card"><div class="table-wrap"><table><thead><tr><th>Tên ca</th><th>Giờ làm</th>${view ? '' : '<th class="num">Tiền công mỗi ca</th><th></th>'}</tr></thead><tbody>
+    ${list.map(s => `<tr><td><span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span></td><td>${s.start} – ${s.end}${s.end <= s.start ? ' <span class="badge">qua đêm</span>' : ''}</td>${view ? '' : `<td class="num">${vnd(s.pay)}</td><td class="num"><button class="sm" data-e="${s.id}">Sửa</button> <button class="sm danger" data-d="${s.id}">Xóa</button></td>`}</tr>`).join('') || '<tr><td colspan="4" class="empty">Chưa có ca nào.</td></tr>'}</tbody></table></div>
     <p class="muted">Tiền công mỗi ca dùng cho nhân viên trả lương theo ca. Nhân viên trả theo giờ hoặc theo tháng thì lương tính theo mức riêng của họ.</p></div>`;
   const form = s => { const d = modal(`<h2>${s ? 'Sửa ca' : 'Thêm ca'}</h2><form id="f"><p><label>Tên ca</label><input id="n" value="${esc(s?.name || '')}" required></p>
     <div class="row"><p><label>Giờ bắt đầu</label><input id="a" type="time" value="${s?.start || '08:00'}" required></p><p><label>Giờ kết thúc</label><input id="b" type="time" value="${s?.end || '12:00'}" required></p></div>
     <p><label>Tiền công mỗi ca (₫)</label><input id="p" inputmode="numeric" value="${s?.pay ?? 0}"></p><div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
     $('#f', d).onsubmit = safe(async e => { e.preventDefault(); await post('/api/shifts', { id: s?.id, name: $('#n', d).value, start: $('#a', d).value, end: $('#b', d).value, pay: $('#p', d).value }); d.close(); ca(el); }); };
+  if (view) return;
   $('#add', el).onclick = () => form(null);
   $$('[data-e]', el).forEach(b => b.onclick = () => form(list.find(s => s.id === Number(b.dataset.e))));
   $$('[data-d]', el).forEach(b => b.onclick = safe(async () => { if (await confirmBox('Xóa ca này? Lịch sử đã chấm vẫn được giữ.')) { await post(`/api/shifts/${b.dataset.d}/delete`); ca(el); } }));
@@ -292,7 +296,7 @@ export async function caiDat(el) {
 
 import { danhGia as danhGiaChung, sc } from '/danhgia.js';
 // ---------- đánh giá nhân sự: phần chung ở public-shared/danhgia.js; nhập từ Excel và tiêu chí chỉ dành cho quản lý ----------
-export const danhGia = el => danhGiaChung(el, evImport);
+export const danhGia = el => danhGiaChung(el, ctx.user.level === 'leader' ? null : evImport);
 const loadXlsx = () => window.XLSX ? Promise.resolve() : new Promise((ok, fail) => { const s = document.createElement('script'); s.src = '/vendor/xlsx.mini.min.js'; s.onload = ok; s.onerror = () => fail(new Error('Không tải được bộ đọc Excel')); document.head.append(s); });
 const toIso = v => { const m = String(v).trim().match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/) || null; return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : /^\d{4}-\d{2}-\d{2}$/.test(String(v).trim()) ? String(v).trim() : null; };
 // Đọc đúng cấu trúc sheet "Đánh giá daily": cột A ngày (ghi một lần cho cả nhóm), B tên, C vị trí, rồi các cột điểm theo thứ tự tiêu chí; cột tổng bỏ qua vì app tự tính.

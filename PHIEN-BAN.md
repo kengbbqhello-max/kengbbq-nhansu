@@ -50,3 +50,7 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - Đã duyệt (2026-12-11), chờ deploy chung: thêm tiền live trong ca. Bản sao: keng-nv-live-money-backup.
 
 - Mục Góp ý (web nhân viên): thêm "Lịch sử góp ý của bạn" kèm trạng thái Đã đọc / Chưa đọc (đã đọc khi quản lý chuỗi đánh dấu Đã xem hoặc Đã xử lý). Sửa ngày giờ góp ý hiển thị theo giờ Việt Nam.
+
+- Vai Leader cho tài khoản QL Nhân Sự (tạo ở trang Tổng, chọn Vai trò = Leader + chi nhánh, tùy chọn gắn tên đăng nhập Kẻng NV của chính Leader): chỉ thấy Tổng quan (ẩn tổng lương), Nhân viên (ẩn lương/ngân hàng), Ca làm (ẩn tiền công), Đánh giá (chỉ chấm người có ca trong ngày + chính mình, không sửa tiêu chí, không nhập Excel). Không có Duyệt, Xếp ca, Bảng công, Bảng lương, Cài đặt, Góp ý; máy chủ chặn 403. Test: test/leader.test.js. Lead (QL Khách Hàng) và Leader là một vai: hiển thị chung nhãn "Leader" ở trang Tổng, mã riêng từng trang (lead / leader).
+
+- Bản cloud (src/cloud/app.js) đã port vai Leader; cột mới nv_users.level, link_user có sẵn trong supabase/01-tao-bang-nv.sql, còn cơ sở dữ liệu đã tạo trước đó thì chạy supabase/02-vai-leader.sql một lần. Test: test/cloud-leader.test.js (npm run test:cloud).

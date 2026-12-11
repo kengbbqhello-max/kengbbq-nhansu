@@ -36,8 +36,9 @@ const shiftSpan = (date, sh) => {
 export const PERMS = {
   dashboard: 'Xem tổng quan', duyet: 'Duyệt yêu cầu', xepca: 'Xếp ca tuần', bangcong: 'Xem và sửa bảng công',
   luong: 'Bảng lương, trả lương', nhanvien: 'Quản lý nhân viên', ca: 'Quản lý ca làm', chamthay: 'Chấm công thay nhân viên', danhgia: 'Đánh giá nhân viên',
-  feedback: 'Feedback khách hàng', thongke: 'Thống kê khách',
+  feedback: 'Feedback khách hàng', thongke: 'Thống kê khách', xemnv: 'Xem danh sách nhân viên (không thấy lương)', xemca: 'Xem giờ ca (không thấy tiền công)',
 };
+const LEADER_ADMIN_PERMS = ['dashboard', 'xemnv', 'xemca', 'danhgia']; // vai Leader của tài khoản QL Nhân Sự: không lương, không xếp ca, không bảng công, không duyệt; chỉ xem và đánh giá
 const ALL = Object.keys(PERMS);
 export const ROLES = { admin: 'Quản lý nhân sự', nhanvien: 'Nhân viên' };
 const SITE_ROLE = { admin: 'admin', staff: 'nhanvien' };
@@ -144,7 +145,9 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   if (!q('pragma table_info(positions)').some(c => c.name === 'kind')) db.exec("alter table positions add column kind text not null default ''"); // nâng cấp dữ liệu cũ
   const tx = fn => { db.exec('begin'); try { const r = fn(); db.exec('commit'); return r; } catch (e) { db.exec('rollback'); throw e; } };
   const now = () => clock ? clock() : new Date(); // clock: chỉ để test giả lập ngày
-  const permsOf = role => role === 'admin' ? ALL : [];
+  if (!q('pragma table_info(users)').some(c => c.name === 'level')) { db.exec("alter table users add column level text not null default ''"); db.exec('alter table users add column link_user integer'); } // vai Leader của tài khoản quản lý + hồ sơ nhân viên của chính họ
+  const permsOf = u => u.role !== 'admin' ? [] : u.level === 'leader' ? LEADER_ADMIN_PERMS : ALL;
+  const isLeaderAdmin = u => u.role === 'admin' && u.level === 'leader';
   const can = (u, k) => u.perms.includes(k);
   const need = (u, k) => { if (!can(u, k)) throw bad('Bạn không có quyền làm việc này', 403); };
 
@@ -199,9 +202,9 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   const userFrom = (req, site) => {
     const t = parseCookie(req.headers.cookie)[`sid_${site}`]; if (!t) return null;
     const u = q1('select u.* from sessions s join users u on u.id = s.user_id where s.token = ? and u.active = 1 and u.pending = 0 and u.role = ?', t, SITE_ROLE[site]);
-    return u ? { ...u, perms: permsOf(u.role) } : null;
+    return u ? { ...u, perms: permsOf(u) } : null;
   };
-  const pub = u => ({ id: u.id, username: u.username, name: u.name, phone: u.phone, role: u.role, perms: u.perms, branch_id: u.branch_id ?? null });
+  const pub = u => ({ id: u.id, username: u.username, name: u.name, phone: u.phone, role: u.role, level: u.level || '', perms: u.perms, branch_id: u.branch_id ?? null });
 
   // ---------- công việc dùng chung ----------
   const shiftOf = id => id ? q1('select * from shifts where id = ?', id) : null;
@@ -430,7 +433,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   });
 
   // chức vụ (của chi nhánh đang chọn)
-  R('GET', '/api/positions', c => { const bid = c.user.role === 'admin' ? (need(c.user, 'xepca'), B(c)) : scope(c, 'danhgia'); return q('select * from positions where branch_id = ? order by sort, id', bid); });
+  R('GET', '/api/positions', c => { const bid = c.user.role === 'admin' ? (need(c.user, can(c.user, 'xemnv') && !can(c.user, 'xepca') ? 'xemnv' : 'xepca'), B(c)) : scope(c, 'danhgia'); return q('select * from positions where branch_id = ? order by sort, id', bid); });
   R('POST', '/api/positions', c => {
     need(c.user, 'nhanvien'); const bid = B(c), { body } = c, name = str(body.name, 'tên chức vụ', { max: 40 });
     if (q1('select 1 from positions where branch_id = ? and name = ? and id <> ?', bid, name, Number(body.id) || 0)) throw bad('Đã có chức vụ này');
@@ -451,7 +454,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
 
   // ca làm (của chi nhánh), lịch làm
   R('GET', '/api/shifts', c => {
-    if (c.user.role === 'admin') return q('select * from shifts where branch_id = ? and active = 1 order by start, id', B(c));
+    if (c.user.role === 'admin') return q('select * from shifts where branch_id = ? and active = 1 order by start, id', B(c)).map(sh => can(c.user, 'ca') ? sh : { ...sh, pay: 0 });
     const brs = staffBranches(c.user.id); // nhân viên thấy ca của mọi chi nhánh mình làm
     return q(`select sh.*, b.name branch_name from shifts sh join branches b on b.id = sh.branch_id where sh.active = 1 and sh.branch_id in (${brs.map(b => b.id).join(',') || 0}) order by sh.start, sh.id`).map(s => ({ ...s, multi: brs.length > 1 }));
   });
@@ -577,7 +580,8 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
       bank_name: profile ? u.bank_name : '', bank_acc: profile ? u.bank_acc : '', bank_holder: profile ? u.bank_holder : '',
       branches: all ? staffBranches(u.id).map(b => ({ id: b.id, name: b.name, is_main: !!b.is_main })) : [] };
   };
-  R('GET', '/api/users', c => { need(c.user, 'xepca'); const bid = B(c); return membersOf(bid).map(u => userRow(u, !c.user.branch_id)); });
+  R('GET', '/api/users', c => { const lead = !can(c.user, 'xepca'); need(c.user, lead ? 'xemnv' : 'xepca'); const bid = B(c);
+    return membersOf(bid).map(u => { const row = userRow(u, !c.user.branch_id); return lead ? { ...row, pay_type: '', rate: 0, profile: false, bank_name: '', bank_acc: '', bank_holder: '', branches: [] } : row; }); });
   R('POST', '/api/users', c => {
     need(c.user, 'nhanvien'); const bid = B(c), { body, user } = c, all = !user.branch_id;
     const pay = oneOf(body.pay_type, ['ca', 'gio', 'thang'], 'kiểu trả lương'), rate = int(body.rate ?? 0, 'mức lương'), pos = int(body.position_id, 'chức vụ', { min: 1 });
@@ -748,7 +752,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     return {
       staff: staff.length, working, rostered_today: q1("select count(distinct r.user_id) n from roster r join shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, today).n,
       checked_today: q1('select count(distinct user_id) n from checkins where branch_id = ? and date = ?', bid, today).n, late_today: q1('select count(*) n from checkins where branch_id = ? and date = ? and late_min > 0', bid, today).n,
-      pending: pendingCount(bid), cost: staff.reduce((x, u) => x + (sectionOf(u, bid, mo)?.subtotal || 0), 0), month: mo,
+      pending: pendingCount(bid), cost: can(c.user, 'luong') ? staff.reduce((x, u) => x + (sectionOf(u, bid, mo)?.subtotal || 0), 0) : null, month: mo,
       avail: { week: nw, submitted: q1(`select count(*) n from avail_week where week = ? and user_id in (${ids})`, nw).n, total: staff.length },
       per_day: perDay, on_time: { on: monthRows.filter(k => !k.late_min).length, late: monthRows.filter(k => k.late_min).length },
       top: Object.entries(top).map(([name, hours]) => ({ name, hours: Math.round(hours * 10) / 10 })).sort((a, b) => b.hours - a.hours).slice(0, 6),
@@ -788,8 +792,12 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     return { count: rows.length, avg: avgOf(rows, r => r.total), criteria: Object.entries(by).map(([name, v]) => ({ name, avg: Math.round(v.reduce((x, n) => x + n, 0) / v.length * 100) / 100 })) };
   }
   R('GET', '/api/eval/criteria', c => { need(c.user, 'danhgia'); return criteriaOf(B(c)); });
+  const leaderSet = (c, bid, d) => { // người Leader được chấm: có ca hoặc đã chấm công trong ngày, cộng chính mình
+    const ids = new Set([...q('select user_id from checkins where branch_id = ? and date = ?', bid, d), ...q("select r.user_id from roster r join shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, d)].map(x => x.user_id));
+    if (c.user.link_user && memberOf(c.user.link_user, bid)) ids.add(c.user.link_user); return ids; };
+  const notLeader = u => { if (isLeaderAdmin(u)) throw bad('Leader không có quyền này', 403); };
   R('POST', '/api/eval/criteria', c => {
-    need(c.user, 'danhgia'); const bid = B(c), list = (Array.isArray(c.body.criteria) ? c.body.criteria : []).map(x => ({ id: Number(x.id) || 0, name: str(x.name, 'tên tiêu chí', { max: 80 }), weight: int(x.weight, 'tỷ trọng', { max: 100 }) }));
+    notLeader(c.user); need(c.user, 'danhgia'); const bid = B(c), list = (Array.isArray(c.body.criteria) ? c.body.criteria : []).map(x => ({ id: Number(x.id) || 0, name: str(x.name, 'tên tiêu chí', { max: 80 }), weight: int(x.weight, 'tỷ trọng', { max: 100 }) }));
     if (!list.length) throw bad('Cần ít nhất một tiêu chí');
     if (list.reduce((x, k) => x + k.weight, 0) !== 100) throw bad('Tổng tỷ trọng các tiêu chí phải đúng 100%');
     tx(() => {
@@ -803,9 +811,10 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   R('GET', '/api/eval/day', c => {
     const bid = scope(c, 'danhgia'), d = date(c.query.date), mem = membersOf(bid);
     const worked = new Set([...q('select user_id from checkins where branch_id = ? and date = ?', bid, d), ...q("select r.user_id from roster r join shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, d)].map(r => r.user_id));
+    const lead = isLeaderAdmin(c.user), allow = lead ? leaderSet(c, bid, d) : null; if (lead) for (const id of allow) worked.add(id);
     const ev = new Map(q('select * from evals where branch_id = ? and date = ?', bid, d).map(e => [e.user_id, e]));
     const row = u => { const e = ev.get(u.id), sc = e ? JSON.parse(e.scores) : null; return { user_id: u.id, name: u.name, position: e?.position ?? posName(u.position_id), eval: e ? { total: e.total, scores: Object.fromEntries(sc.map(s => [s.id, s.score])) } : null }; };
-    return { criteria: criteriaOf(bid), rows: mem.filter(u => worked.has(u.id) || ev.has(u.id)).map(row), others: mem.filter(u => u.active && !worked.has(u.id) && !ev.has(u.id)).map(u => ({ user_id: u.id, name: u.name, position: posName(u.position_id) })) };
+    return { criteria: criteriaOf(bid), rows: mem.filter(u => lead ? allow.has(u.id) : (worked.has(u.id) || ev.has(u.id))).map(row), others: lead ? [] : mem.filter(u => u.active && !worked.has(u.id) && !ev.has(u.id)).map(u => ({ user_id: u.id, name: u.name, position: posName(u.position_id) })) };
   });
   R('POST', '/api/eval/save', c => {
     const bid = scope(c, 'danhgia'), d = date(c.body.date), items = Array.isArray(c.body.items) ? c.body.items : [], crit = criteriaOf(bid);
@@ -814,6 +823,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     let saved = 0;
     tx(() => { for (const it of items) {
       const uid = int(it.user_id, 'nhân viên', { min: 1 }), m = needMember(uid, bid);
+      if (isLeaderAdmin(c.user) && !(leaderSet(c, bid, d)).has(uid)) throw bad('Leader chỉ chấm điểm người có ca trong ngày này hoặc chính mình', 403);
       if (it.remove) { run('delete from evals where user_id = ? and branch_id = ? and date = ?', uid, bid, d); continue; }
       const sc = crit.map(k => { const v = Number(it.scores?.[k.id]); if (!SCORES.includes(v)) throw bad(`Điểm "${k.name}" phải là 0, 25, 50, 75 hoặc 100`); return { id: k.id, name: k.name, weight: k.weight, score: v }; });
       run('insert or replace into evals (user_id, branch_id, date, position, scores, total, created_by, created_at) values (?,?,?,?,?,?,?,?)', uid, bid, d, str(it.position, 'vị trí', { max: 40, req: false }) || posName(m.position_id), JSON.stringify(sc), evalTotal(sc), c.user.id, now().toISOString()); saved++;
@@ -833,7 +843,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   });
   // Nhập đánh giá cũ (từ file Excel của quán): ghép theo tên nhân viên, không tự đoán; tên chưa khớp được báo lại.
   R('POST', '/api/eval/import', c => {
-    need(c.user, 'danhgia'); const bid = B(c), rows = Array.isArray(c.body.rows) ? c.body.rows : [], crit = criteriaOf(bid);
+    notLeader(c.user); need(c.user, 'danhgia'); const bid = B(c), rows = Array.isArray(c.body.rows) ? c.body.rows : [], crit = criteriaOf(bid);
     if (rows.length > 500) throw bad('Mỗi lần nhập tối đa 500 dòng');
     if (!crit.length || crit.reduce((x, k) => x + k.weight, 0) !== 100) throw bad('Tiêu chí đánh giá của chi nhánh chưa đủ 100%. Hãy chỉnh trong Cài đặt.');
     const byName = new Map(); for (const u of membersOf(bid)) (byName.get(norm(u.name)) || byName.set(norm(u.name), []).get(norm(u.name))).push(u);
@@ -949,13 +959,17 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
       const bid = a.branch_id ? int(a.branch_id, 'chi nhánh', { min: 1 }) : null; if (bid && !q1('select 1 from branches where id = ?', bid)) throw bad('Chi nhánh chưa có ở QL Nhân Sự');
       const old = q1('select * from users where username = ?', username), name = str(a.name, 'họ tên', { max: 80 });
       if (old && old.role !== 'admin') throw bad('Tên đăng nhập này đã là của một nhân viên', 409);
+      const level = a.role === 'leader' ? 'leader' : '';
+      if (level && !bid) throw bad('Leader phải gắn một chi nhánh');
+      let link = null; const lu = String(a.link_username ?? '').trim().toLowerCase();
+      if (level && lu) { const st = q1("select id from users where username = ? and role = 'nhanvien'", lu); if (!st || !memberOf(st.id, bid)) throw bad('Không tìm thấy nhân viên có tên đăng nhập này ở chi nhánh đã chọn'); link = st.id; }
       if (old) {
-        run('update users set name = ?, branch_id = ?, active = ? where id = ?', name, bid, a.active === false ? 0 : 1, old.id);
+        run('update users set name = ?, branch_id = ?, active = ?, level = ?, link_user = ? where id = ?', name, bid, a.active === false ? 0 : 1, level, link, old.id);
         if (a.password) { if (String(a.password).length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự'); run('update users set pass = ? where id = ?', hashPw(String(a.password)), old.id); }
         if (a.active === false || a.password) run('delete from sessions where user_id = ?', old.id);
       } else {
         if (String(a.password ?? '').length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự');
-        run("insert into users (username, name, role, pass, branch_id, created_at) values (?, ?, 'admin', ?, ?, ?)", username, name, hashPw(String(a.password)), bid, now().toISOString());
+        run("insert into users (username, name, role, pass, branch_id, created_at, level, link_user) values (?, ?, 'admin', ?, ?, ?, ?, ?)", username, name, hashPw(String(a.password)), bid, now().toISOString(), level, link);
       }
     });
     return { ok: true };

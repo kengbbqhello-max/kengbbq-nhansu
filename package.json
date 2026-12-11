@@ -12,7 +12,7 @@
     "start": "node server.js",
     "demo": "node server.js --demo",
     "test": "node --test test/",
-    "test:cloud": "node --test test/cloud-api.test.js test/cloud-sso.test.js test/cloud-summary.test.js",
+    "test:cloud": "node --test test/cloud-api.test.js test/cloud-sso.test.js test/cloud-summary.test.js test/cloud-leader.test.js",
     "demo:cloud": "node demo-cloud.mjs"
   },
   "dependencies": {
