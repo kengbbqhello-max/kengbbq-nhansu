@@ -15,6 +15,7 @@ compatibility_flags = ["nodejs_compat"]
 
 # Cho code chạy ngay cạnh database (Supabase ở Tokyo). Đổi vùng database thì đổi dòng này. Smart Placement không dùng: cần truy cập từ nhiều nước
 [placement]
+mode = "targeted"
 region = "aws:ap-northeast-1"
 
 [vars]
