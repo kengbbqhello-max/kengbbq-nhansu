@@ -101,7 +101,7 @@ export async function bootApp(cfg) {
   const maxTabs = cfg.maxTabs || 4, noMore = items.length <= maxTabs; // thanh dưới điện thoại: tối đa maxTabs mục, nhiều hơn thì thêm nút "Thêm"
 
   const link = it => `<a href="#/${it.id}" data-id="${it.id}"><span class="ic">${gi(it.icon)}</span><span class="lbl">${esc(it.short || it.label)}</span></a>`;
-  const tabs = (cfg.tabOrder || items.map(i => i.id)).map(id => items.find(i => i.id === id)).filter(Boolean).slice(0, maxTabs);
+  const tabs = [...new Set([...(cfg.tabOrder || []).map(id => items.find(i => i.id === id)).filter(Boolean), ...items])].slice(0, maxTabs); // vai ít quyền: thiếu mục ưu tiên thì lấp bằng mục khác, không để mất mục
   const meHtml = `<span class="av" aria-hidden="true">${esc(initials(ctx.user.name))}</span><div><b>${esc(ctx.user.name)}</b>${esc(ctx.user.position || (ctx.user.level === 'leader' ? 'Leader' : ctx.roles[ctx.user.role]))}</div>`;
   document.body.className = 'has-side';
   document.body.innerHTML = `<aside class="side">${brandHtml()}<nav aria-label="Menu chính">${items.map(link).join('')}</nav>
