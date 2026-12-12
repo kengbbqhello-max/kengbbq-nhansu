@@ -324,10 +324,9 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   let lastAutoLock = '';
   const autoLock = () => {
     const today = dateStr(now()); if (lastAutoLock === today) return; lastAutoLock = today;
-    for (const { id: b } of q('select id from branches where active = 1')) for (let i = 1; i <= 12; i++) {
-      const mo = addMonth(today.slice(0, 7), -i);
-      if (!q1('select 1 from locks where branch_id = ? and month = ?', b, mo) && q1('select 1 from checkins where branch_id = ? and date like ? limit 1', b, mo + '%')) lockBranch(b, mo);
-    }
+    // một truy vấn tìm (chi nhánh, tháng) có chấm công mà chưa chốt trong 12 tháng trước; hỏi từng tháng một thì database ở xa mất vài giây
+    const month = today.slice(0, 7);
+    for (const r of q('select distinct c.branch_id b, substr(c.date, 1, 7) mo from checkins c join branches br on br.id = c.branch_id and br.active = 1 where c.date >= ? and c.date < ? and not exists (select 1 from locks l where l.branch_id = c.branch_id and l.month = substr(c.date, 1, 7)) order by 1, 2 desc', addMonth(month, -12) + '-01', month + '-01')) lockBranch(r.b, r.mo);
   };
 
   // ---------- đăng ký ca (lịch rảnh): mở từ thứ 6 đến hết Chủ nhật, cho tuần sau ----------
