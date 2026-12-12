@@ -13,10 +13,9 @@ pages_build_output_dir = "dist"
 compatibility_date = "2025-12-01"
 compatibility_flags = ["nodejs_compat"]
 
-# Cho code chạy ngay cạnh database (Supabase ở Tokyo). Đổi vùng database thì đổi dòng này. Smart Placement không dùng: cần truy cập từ nhiều nước
+# Cho code chạy gần database (Supabase Tokyo), đỡ mỗi truy vấn một vòng xa
 [placement]
-mode = "targeted"
-region = "aws:ap-northeast-1"
+mode = "smart"
 
 [vars]
 APP_MODE = "${mode}"
