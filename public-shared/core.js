@@ -162,6 +162,7 @@ function changePassword() {
 }
 
 function renderAuth(cfg, hint) {
+  Object.keys(localStorage).filter(k => k.startsWith('swr:')).forEach(k => localStorage.removeItem(k)); // đăng xuất thì bỏ số đã nhớ
   const code = new URLSearchParams(location.search).get('join') || '';
   document.body.className = 'auth';
   document.body.innerHTML = `<section class="auth-hero"><img src="/logo.png" alt="Logo Kẻng BBQ — Hệ thống lẩu nướng"><div class="name">${esc(cfg.brand)}</div>

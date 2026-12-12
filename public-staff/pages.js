@@ -11,12 +11,20 @@ const shortBr = n => String(n || '').replace(/^Kẻng BBQ /, '');
 const monthName = m => `${m.slice(5)}/${m.slice(0, 4)}`;
 
 // ---------- trang chủ: chấm công, lương hiện tại, phiếu lương đã gửi ----------
+// Hiện ngay số lần trước rồi thay bằng số mới. Số cũ thì khóa nút chấm công (tránh bấm nhầm vào/ra).
+let tick, seq = 0;
 export async function trangChu(el) {
-  const mo = monthOf(today());
-  const [t, pay, slips] = await Promise.all([api('/api/today'), api('/api/luong/me?month=' + mo), api('/api/payslips')]);
-  const offset = new Date(t.now) - Date.now(), open = t.open;
+  const mo = monthOf(today()), key = 'swr:home:' + (localStorage.getItem('nv-branch') || ''), n = ++seq, old = localStorage.getItem(key);
+  if (old && JSON.parse(old)[0].date === today()) paintHome(el, mo, JSON.parse(old), true); // số của hôm khác thì không hiện
+  const data = await Promise.all([api('/api/today'), api('/api/luong/me?month=' + mo), api('/api/payslips')]);
+  if (n !== seq || !['', '#/trang-chu'].includes(location.hash)) return;
+  try { localStorage.setItem(key, JSON.stringify(data)); } catch {}
+  paintHome(el, mo, data, false);
+}
+function paintHome(el, mo, [t, pay, slips], stale) {
+  const offset = stale ? 0 : new Date(t.now) - Date.now(), open = t.open;
   const clock = () => new Date(Date.now() + offset).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hourCycle: 'h23' });
-  const dateLabel = new Date(t.now).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
+  const dateLabel = new Date(Date.now() + offset).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
   const liveNow = () => !t.live ? 0 : t.live.type === 'ca' ? t.live.amount : Math.round(Math.max(0, Date.now() + offset - new Date(open.in_at)) / 3600e3 * t.live.rate); // cùng cách làm tròn với bảng lương
   const shiftRows = t.shifts.map(s => {
     const c = t.checkins.find(c => c.shift_id === s.shift_id);
@@ -26,14 +34,14 @@ export async function trangChu(el) {
   el.innerHTML = `<div class="hero-clock">
       <div class="hc-date">${esc(dateLabel)}</div><div class="hc-time" id="clock">${clock()}</div>
       ${open && t.live ? `<div class="hc-live"><small>${t.live.type === 'gio' ? 'Tiền đang làm trong ca' : 'Tiền công ca này'}</small><b id="live">${vnd(liveNow())}</b></div>` : ''}<div class="hc-state">${open ? `${ic('checkc')} Đang làm từ <b>${hhmm(open.in_at)}</b>` : `${ic('clock')} Chưa vào ca`}</div>
-      <button class="clock-btn ${open ? 'out' : ''}" id="go">${gi(open ? 'x' : 'check')}<span>${open ? 'Chấm công ra' : 'Chấm công vào'}</span></button>
+      <button class="clock-btn ${open ? 'out' : ''}" id="go" ${stale ? 'disabled' : ''}>${gi(open ? 'x' : 'check')}<span>${stale ? 'Đang cập nhật…' : open ? 'Chấm công ra' : 'Chấm công vào'}</span></button>
       <div class="hc-note">${t.gps_required ? `${ic('pin')} Cần bật định vị, phải ở trong ${t.radius} m quanh quán` : 'Chấm công không yêu cầu định vị'}</div></div>
     <div class="grid3"><div class="tile accent"><div class="muted">Lương hiện tại</div><div class="big">${vnd(pay.total)}</div><div class="muted">tháng ${monthName(mo)}</div></div>
       <div class="tile"><div class="muted">Đã ứng</div><div class="big">${vnd(pay.advance)}</div><div class="muted">${pay.days} ngày công · ${num(pay.hours)} giờ</div></div>
       <div class="tile"><div class="muted">Còn nhận</div><div class="big">${vnd(pay.due)}</div><div class="muted">tạm tính</div></div></div>
     <div class="card"><h2>${gi('calendar')} Ca hôm nay</h2>${shiftRows.length ? `<ul class="list">${shiftRows.join('')}</ul>` : '<p class="muted">Hôm nay bạn chưa có ca. Xem <a href="#/lich-ca">Lịch ca</a>, hoặc <a href="#/xin-duyet">xin duyệt chấm công bù</a> nếu bạn đã đi làm.</p>'}</div>
     <div class="card"><h2>${gi('receipt')} Phiếu lương</h2>${slips.length ? `<ul class="list">${slips.map(s => `<li class="click" data-slip="${s.month}"><span>${gi('receipt')}</span><div><b>Tháng ${monthName(s.month)}</b><div class="muted">Tổng ${vnd(s.total)} · còn nhận ${vnd(s.due)}</div></div>${ic('arrow')}</li>`).join('')}</ul>` : '<p class="muted">Quản lý sẽ gửi phiếu lương cho bạn sau khi chốt tháng.</p>'}</div>`;
-  const tick = setInterval(() => { const c = $('#clock'); if (!c) return clearInterval(tick); c.textContent = clock(); const l = $('#live'); if (l) l.textContent = vnd(liveNow()); }, 1000);
+  clearInterval(tick); tick = setInterval(() => { const c = $('#clock'); if (!c) return clearInterval(tick); c.textContent = clock(); const l = $('#live'); if (l) l.textContent = vnd(liveNow()); }, 1000);
   $('#go').onclick = safe(async () => {
     const b = $('#go'); b.disabled = true;
     try {
