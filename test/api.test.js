@@ -5,8 +5,8 @@ import { seedDemo } from '../demo-data.js';
 
 const SECRET = 'test-secret';
 let fake = null; // ngày giả lập cho test (null = giờ thật)
-async function boot() {
-  const { servers, db } = createApp({ demo: true, seed: seedDemo, syncSecret: SECRET, clock: () => fake || new Date() });
+async function boot(extra = {}) {
+  const { servers, db } = createApp({ demo: true, seed: seedDemo, syncSecret: SECRET, clock: () => fake || new Date(), ...extra });
   await Promise.all(Object.values(servers).map(s => new Promise(r => s.listen(0, r))));
   const client = async (site, username, branch) => {
     const base = `http://localhost:${servers[site].address().port}`; let cookie = '';
@@ -297,29 +297,6 @@ test('feedback khách hàng: nhân viên nhập theo chi nhánh của mình, ng�
   close();
 });
 
-test('thống kê khách: chỉ quản lý, tự tính trung bình và không chia cho 0', async () => {
-  const { client, close } = await boot(), ql1 = await client('admin', 'ql1'), ql2 = await client('admin', 'ql2'), lan = await client('staff', 'lan');
-  assert.equal((await lan.get('/api/cstat?from=2026-01-01&to=2026-12-31')).status, 403);
-  assert.equal((await lan.post('/api/cstat/save', { date: '2026-01-02', revenue: 1 })).status, 403);
-  const day = '2026-01-10', get = (c, f = day, t = day) => c.get(`/api/cstat?from=${f}&to=${t}`).then(r => r.data);
-  assert.equal((await ql1.post('/api/cstat/save', { date: day, revenue: '11.729.150', tables: '30', guests: '80', gender: 'nam nữ cân bằng', crowd: 'hssv' })).status, 200);
-  let s = await get(ql1); assert.equal(s.list.length, 1);
-  assert.deepEqual([s.list[0].revenue, s.list[0].per_table_guests, s.list[0].per_table_rev, s.list[0].per_guest_rev, s.list[0].gender, s.list[0].crowd], [11729150, 2.67, 390972, 146614, 'Nam nữ cân bằng', 'HSSV']);
-  assert.equal((await get(ql2)).list.length, 0);                                                      // chi nhánh khác không thấy
-  // ngày thiếu số bàn/khách: các cột tự tính để trống, không lỗi chia cho 0, và không kéo lệch trung bình
-  assert.equal((await ql1.post('/api/cstat/save', { date: '2026-01-11', revenue: 32225000 })).status, 200);
-  s = await get(ql1, day, '2026-01-11'); const gap = s.list.find(x => x.date === '2026-01-11'); assert.deepEqual([gap.per_table_guests, gap.per_table_rev, gap.per_guest_rev], [null, null, null]);
-  assert.equal(s.total.per_table_rev, 390972); assert.equal(s.total.revenue, 11729150 + 32225000); assert.equal(s.total.days, 2);
-  assert.equal((await ql1.post('/api/cstat/save', { date: day, revenue: '12000000', tables: '30', guests: '80' })).status, 200);   // lưu lại cùng ngày = sửa
-  assert.equal((await get(ql1)).list[0].revenue, 12000000);
-  for (const bad of [{ date: day }, { date: '2099-01-01', revenue: 1 }, { date: day, revenue: 1, gender: 'abc' }, { date: day, revenue: -5 }, { date: day, revenue: 1, tables: 'x' }]) assert.equal((await ql1.post('/api/cstat/save', bad)).status, 400, JSON.stringify(bad));
-  const imp = { rows: [{ date: '2026-02-01', revenue: '6.554.000', tables: '16', guests: '37', gender: 'Nữ nhiều hơn Nam', crowd: 'Cặp đôi' }, { date: '2026-02-02', revenue: '' }, { date: '2026-02-03', revenue: '1000', crowd: 'khong co' }] };
-  assert.deepEqual((await ql1.post('/api/cstat/import', imp)).data, { imported: 1, updated: 0, invalid: 2 });
-  assert.deepEqual((await ql1.post('/api/cstat/import', imp)).data, { imported: 0, updated: 1, invalid: 2 });
-  assert.equal((await ql1.post('/api/cstat/delete', { date: '2026-02-01' })).status, 200); assert.equal((await get(ql1, '2026-02-01', '2026-02-01')).list.length, 0);
-  close();
-});
-
 test('đăng nhập bằng số điện thoại hoặc tên đăng nhập; số điện thoại không trùng', async () => {
   const { client, db, close } = await boot(), ql1 = await client('admin', 'ql1'), web = await client('staff');
   assert.equal((await web.login('0901000003')).status, 200);                                      // Lan, bằng số điện thoại
@@ -354,7 +331,7 @@ test('đăng nhập bằng số điện thoại hoặc tên đăng nhập; số 
   close();
 });
 
-test('chức vụ Leader: nhân viên giữ chức vụ này có Đánh giá nhân sự và Thống kê khách hàng trên web nhân viên, không có gì khác', async () => {
+test('chức vụ Leader: nhân viên giữ chức vụ này có Đánh giá nhân sự trên web nhân viên, không có gì khác', async () => {
   const { client, close } = await boot(), ql1 = await client('admin', 'ql1'), ql2 = await client('admin', 'ql2'), d = today();
   const thao = await client('staff', 'thao'), duc = await client('staff', 'duc'), lan = await client('staff', 'lan');   // Thảo: Leader Q1; Đức: Trưởng ca Q3; Lan: Phục vụ Q1
   // mọi chi nhánh có sẵn Leader, Trưởng ca; không xóa được
@@ -372,23 +349,42 @@ test('chức vụ Leader: nhân viên giữ chức vụ này có Đánh giá nh�
   assert.equal((await thao.get(`/api/eval/list?user_id=${thaoId}&from=${d}&to=${d}`)).data.length, 1);
   assert.equal((await thao.get('/api/positions')).status, 200);
   assert.equal((await thao.post('/api/eval/save', { date: d, items: [{ user_id: await id(await client('admin', 'ql2'), 'ngoc'), scores }] })).status, 404);   // nhân viên chi nhánh khác
-  // Leader: thống kê khách hàng (nhập Excel thì không)
-  assert.equal((await thao.post('/api/cstat/save', { date: d, revenue: '9.500.000', tables: 20, guests: 50 })).status, 200);
-  assert.equal((await thao.get(`/api/cstat?from=${d}&to=${d}`)).data.list.length, 1);
-  assert.equal((await thao.post('/api/cstat/import', { rows: [{ date: d, revenue: 1 }] })).status, 403);
-  assert.equal((await thao.post('/api/cstat/delete', { date: d })).status, 200);
-  // Leader chỉ ở chi nhánh mình: gửi X-Branch=2 vẫn ghi vào chi nhánh 1
-  const sneaky = await client('staff', 'thao', 2); assert.equal((await sneaky.post('/api/cstat/save', { date: d, revenue: 1000000 })).status, 200);
-  assert.equal((await ql1.get(`/api/cstat?from=${d}&to=${d}`)).data.list.length, 1); assert.equal((await ql2.get(`/api/cstat?from=${d}&to=${d}`)).data.list.length, 0);
   // Leader không có quyền quản lý nào khác: tiêu chí, nhập Excel, xếp ca, lương, nhân viên, duyệt, ứng lương, chấm bù, cài đặt
   const blocked = [['GET', '/api/eval/criteria'], ['POST', '/api/eval/criteria', { criteria: [] }], ['POST', '/api/eval/import', { rows: [] }], ['GET', '/api/users'], ['POST', '/api/users', { name: 'x' }], ['GET', '/api/luong?month=' + d.slice(0, 7)],
     ['GET', '/api/dashboard'], ['GET', '/api/settings'], ['GET', '/api/requests?all=1'], ['GET', '/api/bangcong?month=' + d.slice(0, 7)], ['GET', `/api/roster?all=1&from=${d}&to=${d}`], ['GET', '/api/cfb-admin?from=' + d + '&to=' + d], ['POST', '/api/positions', { name: 'Tự phong' }]];
   for (const [m, p, b] of blocked) assert.equal((await thao.raw(m, p, b)).status, 403, `${m} ${p}`);
   // Trưởng ca và nhân viên thường: không có quyền gì thêm
-  for (const c of [duc, lan]) for (const [m, p, b] of [['GET', '/api/eval/day?date=' + d], ['POST', '/api/eval/save', { date: d, items: [] }], ['GET', `/api/eval/summary?from=${d}&to=${d}`], ['GET', `/api/cstat?from=${d}&to=${d}`], ['POST', '/api/cstat/save', { date: d, revenue: 1 }], ['GET', '/api/positions']]) assert.equal((await c.raw(m, p, b)).status, 403, `${m} ${p}`);
+  for (const c of [duc, lan]) for (const [m, p, b] of [['GET', '/api/eval/day?date=' + d], ['POST', '/api/eval/save', { date: d, items: [] }], ['GET', `/api/eval/summary?from=${d}&to=${d}`], ['GET', '/api/positions']]) assert.equal((await c.raw(m, p, b)).status, 403, `${m} ${p}`);
   // quản lý đổi chức vụ: Lan lên Leader thì có quyền, bỏ chức vụ thì mất
   const lanId = await id(ql1, 'lan'), setPos = p => ql1.post('/api/users', { id: lanId, name: 'Nguyễn Thị Lan', phone: '0901000003', position_id: p, pay_type: 'ca', rate: 150000, active: true });
   assert.equal((await setPos(leaderPos.id)).status, 200); assert.equal((await lan.get('/api/eval/day?date=' + d)).status, 200);
   assert.equal((await setPos(tcPos.id)).status, 200); assert.equal((await lan.get('/api/eval/day?date=' + d)).status, 403);
   close();
+});
+
+test('lịch ngày đã qua bị khóa, đánh giá theo lịch mới; nhân viên xem booking chi nhánh mình, chỉ Leader thấy số và đổi trạng thái', async () => {
+  const { createServer } = await import('node:http'); const got = [];
+  const kh = createServer(async (req, res) => { let body = ''; for await (const c of req) body += c; got.push({ url: req.url, secret: req.headers['x-sync-secret'], body });
+    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, list: [{ id: 1, branch_id: 1, branch: 'Q1', date: today(), time: '19:00', name: 'Khách', phone: '0901234567', guests: 4, note: '', status: 'moi' }] })); });
+  await new Promise(r => kh.listen(0, r));
+  const { client, close } = await boot({ khUrl: `http://localhost:${kh.address().port}` });
+  try {
+    const ql1 = await client('admin', 'ql1'), lan = await client('staff', 'lan'), thao = await client('staff', 'thao');
+    // ngày đã qua bị khóa; hôm nay và ngày tới sửa được, đánh giá theo lịch mới
+    const past = new Date(Date.now() - 20 * 86400e3).toISOString().slice(0, 10), lid = await id(ql1, 'lan'), sh = (await ql1.get('/api/shifts')).data[0].id, admin = await client('admin', 'admin');
+    for (const who of [ql1, admin]) assert.equal((await who.post('/api/roster/set', { user_id: lid, date: past, shift_ids: [sh] })).status, 409);
+    assert.equal((await ql1.post('/api/roster/copy-week', { from: past, to: past })).data.copied, 0);
+    assert.equal((await ql1.post('/api/roster/set', { user_id: lid, date: today(), shift_ids: [sh] })).status, 200);
+    assert.ok((await ql1.get('/api/eval/day?date=' + today())).data.rows.some(r => r.user_id === lid));
+    assert.ok((await lan.get(`/api/roster?from=${today()}&to=${today()}`)).data.some(r => r.shift_id === sh));
+    // booking
+    const mine = (await lan.get('/api/bookings')).data.list[0]; assert.equal(mine.phone, ''); assert.equal(mine.lead, false); assert.equal(mine.name, 'Khách');
+    assert.equal(got.at(-1).secret, SECRET); assert.match(got.at(-1).url, /branches=1&/);
+    assert.equal((await lan.post('/api/bookings/1/status', { branch_id: 1, status: 'daden' })).status, 403);
+    const lead = (await thao.get('/api/bookings')).data.list[0]; assert.equal(lead.phone, '0901234567'); assert.equal(lead.lead, true);
+    assert.equal((await thao.post('/api/bookings/1/status', { branch_id: 2, status: 'daden' })).status, 403);
+    assert.equal((await thao.post('/api/bookings/1/status', { branch_id: 1, status: 'daden' })).status, 200);
+    assert.deepEqual(JSON.parse(got.at(-1).body), { id: 1, branch_id: 1, status: 'daden' });
+    assert.equal((await ql1.get('/api/bookings')).status, 403);
+  } finally { close(); kh.closeAllConnections(); kh.close(); }
 });

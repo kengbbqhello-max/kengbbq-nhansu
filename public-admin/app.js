@@ -1,7 +1,7 @@
 // Web QL NHÂN SỰ (trang quản trị nhân sự của chuỗi Kẻng BBQ).
 import { bootApp } from '/core.js';
 import { tongQuan, duyet, xepCa, bangCong, bangLuong, nhanVien, danhGia, gopY, ca, caiDat } from '/pages.js';
-import { feedbackKhach, thongKeKhach } from '/khach.js'; // dùng chung (public-shared)
+import { feedbackKhach } from '/khach.js'; // dùng chung (public-shared)
 
 bootApp({
   brand: 'QL NHÂN SỰ', sub: 'Quản lý nhân sự', home: 'tong-quan', pending: true, join: false, branchBar: true,
@@ -18,10 +18,9 @@ bootApp({
     { id: 'nhan-vien', label: 'Nhân viên', icon: 'contact', perm: 'xemnv' },
     { id: 'danh-gia', label: 'Đánh giá', icon: 'star', perm: 'danhgia' },
     { id: 'feedback-khach', label: 'Feedback khách hàng', icon: 'bell', perm: 'feedback' },
-    { id: 'thong-ke-khach', label: 'Thống kê khách hàng', icon: 'users', perm: 'thongke' },
     { id: 'gop-y', label: 'Góp ý', icon: 'hand', chain: true },
     { id: 'ca', label: 'Ca làm', icon: 'tag', perm: 'xemca' },
     { id: 'cai-dat', label: 'Cài đặt', icon: 'gear', perm: 'ca' },
   ],
-  pages: { 'tong-quan': tongQuan, 'duyet': duyet, 'xep-ca': xepCa, 'bang-cong': bangCong, 'bang-luong': bangLuong, 'nhan-vien': nhanVien, 'danh-gia': danhGia, 'feedback-khach': feedbackKhach, 'thong-ke-khach': thongKeKhach, 'gop-y': gopY, 'ca': ca, 'cai-dat': caiDat },
+  pages: { 'tong-quan': tongQuan, 'duyet': duyet, 'xep-ca': xepCa, 'bang-cong': bangCong, 'bang-luong': bangLuong, 'nhan-vien': nhanVien, 'danh-gia': danhGia, 'feedback-khach': feedbackKhach, 'gop-y': gopY, 'ca': ca, 'cai-dat': caiDat },
 });

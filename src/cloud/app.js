@@ -32,7 +32,7 @@ const shiftSpan = (date, sh) => {
 export const PERMS = {
   dashboard: 'Xem tổng quan', duyet: 'Duyệt yêu cầu', xepca: 'Xếp ca tuần', bangcong: 'Xem và sửa bảng công',
   luong: 'Bảng lương, trả lương', nhanvien: 'Quản lý nhân viên', ca: 'Quản lý ca làm', chamthay: 'Chấm công thay nhân viên', danhgia: 'Đánh giá nhân viên',
-  feedback: 'Feedback khách hàng', thongke: 'Thống kê khách', xemnv: 'Xem danh sách nhân viên (không thấy lương)', xemca: 'Xem giờ ca (không thấy tiền công)',
+  feedback: 'Feedback khách hàng', xemnv: 'Xem danh sách nhân viên (không thấy lương)', xemca: 'Xem giờ ca (không thấy tiền công)',
 };
 const LEADER_ADMIN_PERMS = ['dashboard', 'xemnv', 'xemca', 'danhgia']; // vai Leader của tài khoản QL Nhân Sự: không lương, không xếp ca, không bảng công, không duyệt; chỉ xem và đánh giá
 const ALL = Object.keys(PERMS);
@@ -44,7 +44,7 @@ const BRANCH_SETTINGS = {
 };
 const DEFAULT_POSITIONS = ['Quản lý ca', 'Thu ngân', 'Phục vụ', 'Bếp'];
 const LEAD_POSITIONS = [['Leader', 'leader'], ['Trưởng ca', 'truongca']]; // chức vụ hệ thống (cột positions.kind): đổi tên được nhưng không xóa được
-const LEAD_PERMS = ['danhgia', 'thongke']; // việc Leader (nhân viên giữ chức vụ Leader) làm được trên web nhân viên, trong chi nhánh mình làm Leader
+const LEAD_PERMS = ['danhgia']; // việc Leader (nhân viên giữ chức vụ Leader) làm được trên web nhân viên, trong chi nhánh mình làm Leader
 // Bảng đánh giá mặc định: chép từ bảng đánh giá nhân sự daily của quán (7 tiêu chí, tổng 100%).
 const DEFAULT_CRITERIA = [['Kỷ luật tốt', 10], ['Tác phong nhanh nhẹn', 10], ['Làm đúng quy trình', 25], ['Chất lượng công việc', 25], ['Tinh thần hỗ trợ công việc', 10], ['Có đóng góp KPI chung', 10], ['Thái độ công việc tốt / vui vẻ / năng động / sáng tạo', 10]];
 const DEFAULT_SHIFTS = [['Ca sáng', '07:00', '12:00', 150000], ['Ca chiều', '12:00', '17:00', 150000], ['Ca tối', '17:00', '22:00', 180000]];
@@ -96,7 +96,7 @@ export function vietQr({ bin, acc, amount, note }) {
 }
 
 // =====================================================================================
-export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock = null, site: fixedSite = 'admin' } = {}) {
+export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock = null, site: fixedSite = 'admin', khUrl = 'https://kengbbq-khachhang.pages.dev' } = {}) {
   const als = new AsyncLocalStorage(), cur = () => als.getStore().db;
   const q = (sql, ...a) => cur().all(sql, ...a);
   const q1 = (sql, ...a) => cur().get(sql, ...a);
@@ -439,6 +439,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     need(c.user, 'xepca'); const bid = await B(c), { body } = c;
     const uid = int(body.user_id, 'nhân viên', { min: 1 }), d = date(body.date), ids = (Array.isArray(body.shift_ids) ? body.shift_ids : []).map(x => int(x, 'ca', { min: 1 }));
     await needMember(uid, bid);
+    if (d < dateStr(now())) throw bad('Ngày đã qua, lịch bị khóa', 409);
     const shifts = await amap(ids, async id => { const s = await shiftOf(id); if (!s || s.branch_id !== bid || !s.active) throw bad('Ca không thuộc chi nhánh này'); return s; });
     for (const s of shifts) { const x = await conflict(uid, d, s); if (x) throw bad(`Trùng giờ với ${x.name} (${x.bname}) ${x.start}–${x.end}. Một người không làm 2 chi nhánh cùng lúc.`); }
     await tx(async () => {
@@ -451,7 +452,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     need(c.user, 'xepca'); const bid = await B(c), from = date(c.body.from), to = date(c.body.to); let n = 0, skipped = 0;
     await tx(async () => { for (const r of await q("select r.* from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date between ? and ? and r.status = 'duyet'", bid, from, addDays(from, 6))) {
       const d = addDays(r.date, Math.round((Date.parse(to) - Date.parse(from)) / 86400e3)), sh = await shiftOf(r.shift_id);
-      if (await conflict(r.user_id, d, sh)) { skipped++; continue; }
+      if (d < dateStr(now()) || await conflict(r.user_id, d, sh)) { skipped++; continue; } // ngày đã qua bị khóa
       n += Number((await run("insert into nv_roster (user_id, date, shift_id, status) values (?, ?, ?, 'duyet') on conflict do nothing", r.user_id, d, r.shift_id)).changes);
     } });
     return { copied: n, skipped };
@@ -877,32 +878,25 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     return { imported, duplicate, invalid };
   });
 
-  // thống kê khách theo ngày: mỗi chi nhánh một dòng mỗi ngày; các cột trung bình tính khi lấy ra, chia cho 0 thì để trống (sheet cũ báo #DIV/0!)
-  const csNum = (v, name) => (v === '' || v === null || v === undefined) ? null : int(v, name);
-  const csIn = (b, d = null) => ({ date: d ?? date(b.date), revenue: csNum(b.revenue, 'doanh thu'), tables_n: csNum(b.tables, 'số lượt bàn'), guests: csNum(b.guests, 'số lượng khách'), gender: canon(b.gender, CS_GENDER, 'tỉ lệ nam/nữ', false), crowd: canon(b.crowd, CS_CROWD, 'phân loại khách', false) });
-  const div = (a, b, round = 2) => (a !== null && b) ? Math.round(a / b * 10 ** round) / 10 ** round : null;
-  const csOut = r => ({ date: r.date, revenue: r.revenue, tables: r.tables_n, guests: r.guests, gender: r.gender, crowd: r.crowd, per_table_guests: div(r.guests, r.tables_n), per_table_rev: div(r.revenue, r.tables_n, 0), per_guest_rev: div(r.revenue, r.guests, 0) });
-  const csSave = async (bid, f, uid) => await run('insert into nv_cust_stats (branch_id, date, revenue, tables_n, guests, gender, crowd, created_by, created_at) values (?,?,?,?,?,?,?,?,?) on conflict(branch_id, date) do update set revenue = excluded.revenue, tables_n = excluded.tables_n, guests = excluded.guests, gender = excluded.gender, crowd = excluded.crowd',
-    bid, f.date, f.revenue, f.tables_n, f.guests, f.gender, f.crowd, uid, now().toISOString());
-  R('GET', '/api/cstat', async c => { const bid = await scope(c, 'thongke'), from = date(c.query.from, 'từ ngày'), to = date(c.query.to, 'đến ngày');
-    const list = (await q('select * from nv_cust_stats where branch_id = ? and date between ? and ? order by date desc', bid, from, to)).map(csOut);
-    const withRev = list.filter(r => r.revenue !== null), full = list.filter(r => r.revenue !== null && r.tables && r.guests); // trung bình chỉ tính các ngày đủ số liệu
-    const sum = (rows, k) => rows.reduce((x, r) => x + (r[k] || 0), 0), fr = sum(full, 'revenue'), ft = sum(full, 'tables'), fg = sum(full, 'guests');
-    const count = key => Object.entries(list.reduce((o, r) => { if (r[key]) o[r[key]] = (o[r[key]] || 0) + 1; return o; }, {})).sort((a, b) => b[1] - a[1]).map(([name, days]) => ({ name, days }));
-    return { gender: CS_GENDER, crowd: CS_CROWD, list, by_gender: count('gender'), by_crowd: count('crowd'),
-      total: { days: list.length, revenue: sum(withRev, 'revenue'), tables: sum(list, 'tables'), guests: sum(list, 'guests'), avg_revenue_day: div(sum(withRev, 'revenue'), withRev.length, 0), per_table_guests: div(fg, ft), per_table_rev: div(fr, ft, 0), per_guest_rev: div(fr, fg, 0) } }; });
-  R('POST', '/api/cstat/save', async c => { const bid = await scope(c, 'thongke'), f = csIn(c.body);
-    if (f.date > dateStr(now())) throw bad('Chưa ghi được cho ngày chưa tới'); if (f.revenue === null) throw bad('Thiếu doanh thu');
-    await csSave(bid, f, c.user.id); return { ok: true }; });
-  R('POST', '/api/cstat/delete', async c => { await run('delete from nv_cust_stats where branch_id = ? and date = ?', await scope(c, 'thongke'), date(c.body.date)); return { ok: true }; });
-  R('POST', '/api/cstat/import', async c => { need(c.user, 'thongke'); const bid = await B(c), rows = Array.isArray(c.body.rows) ? c.body.rows : [], today = dateStr(now());
-    if (rows.length > 500) throw bad('Mỗi lần nhập tối đa 500 dòng');
-    let imported = 0, updated = 0, invalid = 0;
-    await tx(async () => { for (const r of rows) {
-      let f; try { f = csIn(r); } catch { invalid++; continue; } if (f.date > today || f.revenue === null) { invalid++; continue; }
-      const had = await q1('select 1 from nv_cust_stats where branch_id = ? and date = ?', bid, f.date); await csSave(bid, f, c.user.id); had ? updated++ : imported++;
-    } });
-    return { imported, updated, invalid };
+  // ---------- booking khách của chi nhánh: dữ liệu ở QL Khách Hàng; nhân viên chỉ xem, Leader được đổi trạng thái và thấy số điện thoại ----------
+  const khCall = async (p, body) => {
+    let res, d;
+    try { res = await fetch(khUrl.replace(/\/$/, '') + p, { method: body ? 'POST' : 'GET', headers: { 'X-Sync-Secret': syncSecret, 'Content-Type': 'application/json' }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(6000) }); d = await res.json(); }
+    catch { throw bad('Chưa kết nối được QL Khách Hàng', 502); }
+    if (!res.ok) throw bad(d.error || 'QL Khách Hàng báo lỗi', res.status === 404 ? 404 : 502);
+    return d;
+  };
+  R('GET', '/api/bookings', async ({ user }) => {
+    staffOnly(user); const ids = (await staffBranches(user.id)).map(b => b.id), lead = new Set((await leadBranches(user.id)).map(b => b.id)), from = dateStr(now());
+    if (!ids.length) return { list: [] };
+    const d = await khCall(`/internal/bookings?branches=${ids.join(',')}&from=${from}&to=${addDays(from, 7)}`);
+    return { list: d.list.map(b => ({ ...b, phone: lead.has(b.branch_id) ? b.phone : '', lead: lead.has(b.branch_id) })) };
+  });
+  R('POST', '/api/bookings/:id/status', async ({ user, params, body }) => {
+    staffOnly(user); const bid = int(body.branch_id, 'chi nhánh', { min: 1 });
+    if (!(await leadBranches(user.id)).some(b => b.id === bid)) throw bad('Chỉ Leader của chi nhánh được đổi trạng thái booking', 403);
+    await khCall('/internal/booking-status', { id: int(params.id, 'booking', { min: 1 }), branch_id: bid, status: String(body.status) });
+    return { ok: true };
   });
 
   // ---------- nhận chi nhánh và tài khoản quản lý từ trang KẺNG BBQ TỔNG ----------
@@ -949,10 +943,9 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
       const url = new URL(request.url), P = url.pathname, M = request.method, secure = url.protocol === 'https:' ? '; Secure' : '';
       try {
         if (site === 'admin' && P === '/internal/sync' && M === 'POST') { secretOk(request); return json(200, await sync(await readBody(request))); } // chỉ trang KẺNG BBQ TỔNG gọi, bằng khóa bí mật chung
-        if (site === 'admin' && P === '/internal/khach' && M === 'GET') { // QL Khách Hàng đọc feedback + thống kê khách (chỉ đọc)
+        if (site === 'admin' && P === '/internal/khach' && M === 'GET') { // QL Khách Hàng đọc feedback khách (chỉ đọc)
           secretOk(request); const from = date(url.searchParams.get('from'), 'từ ngày'), to = date(url.searchParams.get('to'), 'đến ngày');
-          return json(200, { feedback: (await q(cfbSelect + ' where f.date between ? and ? order by f.date desc, f.id desc', from, to)).map(f => ({ ...cfbOut(f), branch_id: f.branch_id })),
-            stats: (await q('select * from nv_cust_stats where date between ? and ? order by date desc', from, to)).map(r => ({ ...csOut(r), branch_id: r.branch_id })) });
+          return json(200, { feedback: (await q(cfbSelect + ' where f.date between ? and ? order by f.date desc, f.id desc', from, to)).map(f => ({ ...cfbOut(f), branch_id: f.branch_id })) });
         }
         if (site === 'admin' && P === '/internal/summary' && M === 'GET') { // Dashboard Tổng đọc số liệu tổng hợp (chỉ đọc)
           secretOk(request);

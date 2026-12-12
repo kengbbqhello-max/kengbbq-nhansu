@@ -1,4 +1,4 @@
-// QL Nhân Sự: "Feedback khách hàng" (xem, sửa, xuất, nhập từ Google Sheet) và "Thống kê khách" (doanh thu, lượt bàn, số khách theo ngày).
+// QL Nhân Sự: "Feedback khách hàng" (xem, sửa, xuất, nhập từ Google Sheet). Thống kê khách đã chuyển sang QL Khách Hàng.
 import { $, $$, api, post, esc, vnd, num, dmy, dmyFull, today, addDays, addMonth, toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx } from '/core.js';
 import { buildXlsx } from '/xlsx-lite.js';
 
@@ -130,68 +130,3 @@ async function fbImport(box) {
   });
 }
 
-// =====================================================================================
-// Thống kê khách
-// =====================================================================================
-let stTab = 'ds';
-export async function thongKeKhach(el) {
-  const tabs = ctx.user.role === 'admin' ? [['ds', 'Theo ngày'], ['nhap', 'Nhập từ Excel']] : [['ds', 'Theo ngày']]; // Leader (nhân viên) không nhập từ Excel
-  if (!tabs.some(t => t[0] === stTab)) stTab = 'ds';
-  el.innerHTML = `<div class="page-head"><h1>Thống kê khách hàng</h1>${tabs.length > 1 ? `<div class="tabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${stTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>` : ''}</div><div id="body"></div>`;
-  $$('[data-t]', el).forEach(b => b.onclick = () => { stTab = b.dataset.t; thongKeKhach(el); });
-  await (stTab === 'ds' ? stList : stImport)($('#body', el), () => thongKeKhach(el));
-}
-
-function stForm(s, r, done) {
-  const opts = (list, cur) => `<option value="">Chưa chọn</option>${list.map(x => `<option ${cur === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}`, nv = v => v ?? '';
-  const d = modal(`<h2>${gi('users')} Thống kê khách ngày</h2><form id="f"><p><label>Ngày</label><input id="d" type="date" max="${today()}" value="${s.date}" required></p>
-    <p><label>Doanh thu (₫)</label><input id="rv" inputmode="numeric" value="${nv(s.revenue)}" placeholder="11729150" required></p>
-    <div class="row"><p><label>Số lượt bàn</label><input id="tb" inputmode="numeric" value="${nv(s.tables)}"></p><p><label>Số lượng khách</label><input id="gu" inputmode="numeric" value="${nv(s.guests)}"></p></div>
-    <p><label>Tỉ lệ nam/nữ</label><select id="ge">${opts(r.gender, s.gender)}</select></p><p><label>Phần đông khách</label><select id="cr">${opts(r.crowd, s.crowd)}</select></p>
-    <p class="muted">Khách/bàn, doanh thu/bàn và doanh thu/đầu người app tự tính.</p>
-    <div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
-  $('#f', d).onsubmit = safe(async e => { e.preventDefault(); await post('/api/cstat/save', { date: $('#d', d).value, revenue: $('#rv', d).value, tables: $('#tb', d).value, guests: $('#gu', d).value, gender: $('#ge', d).value, crowd: $('#cr', d).value }); d.close(); toast('Đã lưu'); done(); });
-}
-
-async function stList(box, redraw) {
-  const [from, to] = rangeOf(), r = await api(`/api/cstat?from=${from}&to=${to}`), t = r.total, bar = rangeBar(from, to, redraw, box);
-  const have = new Set(r.list.map(x => x.date)), blank = date => ({ date, revenue: '', tables: '', guests: '', gender: '', crowd: '' });
-  const missing = []; for (let d = from; d <= to; d = addDays(d, 1)) if (!have.has(d)) missing.push(d);
-  const top = (l, n = 3) => l.slice(0, n).map(x => `${esc(x.name)} (${x.days} ngày)`).join(', ') || '—';
-  box.innerHTML = `<div class="card ev-bar">${bar.html}<span class="muted">${t.days} ngày có số liệu${missing.length ? ` · ${missing.length} ngày chưa nhập` : ''}</span>
-      <span style="margin-left:auto;display:flex;gap:8px"><button class="sm" id="xl">${ic('upload')} Xuất Excel</button><button class="primary sm" id="add">${ic('plus')} Nhập một ngày</button></span></div>
-    <div class="kpis"><div class="tile"><div class="muted">Tổng doanh thu</div><div class="big">${vnd(t.revenue)}</div></div><div class="tile"><div class="muted">Doanh thu TB/ngày</div><div class="big">${vnd(t.avg_revenue_day)}</div></div>
-      <div class="tile"><div class="muted">Tổng lượt bàn · khách</div><div class="big">${money(t.tables)} · ${money(t.guests)}</div></div><div class="tile"><div class="muted">Khách/bàn</div><div class="big">${fmt(t.per_table_guests)}</div></div>
-      <div class="tile"><div class="muted">Doanh thu/bàn</div><div class="big">${vnd(t.per_table_rev)}</div></div><div class="tile"><div class="muted">Doanh thu/đầu người</div><div class="big">${vnd(t.per_guest_rev)}</div></div></div>
-    <p class="muted">Phần đông khách: ${top(r.by_crowd)}. Tỉ lệ nam/nữ hay gặp: ${top(r.by_gender)}. Các số trung bình chỉ tính những ngày có đủ doanh thu, số bàn và số khách.</p>
-    <div class="card"><div class="table-wrap"><table class="ev-table"><thead><tr><th>Ngày</th><th class="num">Doanh thu</th><th class="num">Lượt bàn</th><th class="num">Khách</th><th>Nam/nữ</th><th>Phần đông khách</th><th class="num">Khách/bàn</th><th class="num">DT/bàn</th><th class="num">DT/người</th><th></th></tr></thead>
-      <tbody>${r.list.map(s => `<tr><td>${dmy(s.date)}</td><td class="num">${money(s.revenue)}</td><td class="num">${money(s.tables)}</td><td class="num">${money(s.guests)}</td><td>${esc(s.gender)}</td><td>${esc(s.crowd)}</td><td class="num">${fmt(s.per_table_guests)}</td><td class="num">${money(s.per_table_rev)}</td><td class="num">${money(s.per_guest_rev)}</td>
-        <td><button class="sm" data-e="${s.date}">Sửa</button> <button class="sm danger" data-x="${s.date}" aria-label="Xóa">${ic('trash')}</button></td></tr>`).join('') || '<tr><td colspan="10" class="empty">Chưa có số liệu trong khoảng này.</td></tr>'}</tbody></table></div></div>`;
-  bar.bind();
-  $('#add', box).onclick = () => stForm(blank(missing.at(-1) || today()), r, redraw);
-  $$('[data-e]', box).forEach(b => b.onclick = () => stForm(r.list.find(s => s.date === b.dataset.e), r, redraw));
-  $$('[data-x]', box).forEach(b => b.onclick = safe(async () => { if (!await confirmBox(`Xóa số liệu ngày ${dmyFull(b.dataset.x)}?`)) return; await post('/api/cstat/delete', { date: b.dataset.x }); toast('Đã xóa'); redraw(); }));
-  $('#xl', box).onclick = () => download(new Blob([buildXlsx([sheetOf('Thong_ke_khach', [['Ngày', 'text'], ['Doanh thu', 'int'], ['Số lượt bàn', 'int'], ['Số lượng khách', 'int'], ['Tỉ lệ nam/nữ', 'text'], ['Phần đông khách', 'text'], ['Khách/bàn', 'qty'], ['DT/bàn', 'int'], ['DT/người', 'int']],
-    r.list.map(s => [dmyFull(s.date), s.revenue ?? '', s.tables ?? '', s.guests ?? '', s.gender, s.crowd, s.per_table_guests ?? '', s.per_table_rev ?? '', s.per_guest_rev ?? '']))])], { type: XLSX_T }), `keng-nv_thong-ke-khach_${from}_${to}.xlsx`);
-}
-
-// Sheet "Thống kê khách theo ngày": A ngày, B doanh thu, C lượt bàn, D khách, E nam/nữ, F phần đông khách; các cột sau là công thức, bỏ qua.
-function parseStats(rows) {
-  const out = [];
-  for (const r of rows) { const date = toIso(r[0]); if (!date || !String(r[1]).replace(/\D/g, '')) continue; out.push({ date, revenue: r[1], tables: r[2], guests: r[3], gender: r[4], crowd: r[5] }); }
-  return out;
-}
-async function stImport(box) {
-  await pickFile(box, STEPS('Thống kê khách theo ngày') + '<p class="muted">Ngày chưa có doanh thu được bỏ qua. Ngày đã có số liệu sẽ được cập nhật.</p>', (rows, prev) => {
-    const parsed = parseStats(rows);
-    prev.innerHTML = parsed.length ? `<p><b>${parsed.length}</b> ngày có doanh thu · từ ${dmyFull(parsed[0].date)} đến ${dmyFull(parsed.at(-1).date)}</p>
-      <div class="table-wrap"><table class="ev-table"><thead><tr><th>Ngày</th><th class="num">Doanh thu</th><th class="num">Bàn</th><th class="num">Khách</th><th>Nam/nữ</th><th>Phần đông</th></tr></thead><tbody>${parsed.slice(0, 6).map(p => `<tr><td>${dmy(p.date)}</td><td class="num">${esc(p.revenue)}</td><td class="num">${esc(p.tables)}</td><td class="num">${esc(p.guests)}</td><td>${esc(p.gender)}</td><td>${esc(p.crowd)}</td></tr>`).join('')}</tbody></table></div>
-      <p class="muted">Chỉ hiện 6 dòng đầu.</p><p><button class="primary" id="go">${ic('upload')} Nhập ${parsed.length} ngày vào chi nhánh này</button></p><div id="res"></div>` : '<p class="empty">Không đọc được dòng nào. Kiểm tra lại là sheet "Thống kê khách theo ngày".</p>';
-    $('#go', prev)?.addEventListener('click', safe(async () => {
-      if (!await confirmBox(`Nhập ${parsed.length} ngày thống kê vào ${ctx.shop.name}? Ngày đã có số liệu sẽ được cập nhật.`)) return;
-      const tot = { imported: 0, updated: 0, invalid: 0 };
-      for (let i = 0; i < parsed.length; i += 200) { const r = await post('/api/cstat/import', { rows: parsed.slice(i, i + 200) }); for (const k in tot) tot[k] += r[k]; }
-      $('#res', prev).innerHTML = `<div class="card note-lock"><b>Đã nhập ${tot.imported} ngày mới, cập nhật ${tot.updated} ngày.</b>${tot.invalid ? ` ${tot.invalid} dòng bị bỏ vì sai ngày hoặc sai số liệu.` : ''}</div>`;
-    }));
-  });
-}

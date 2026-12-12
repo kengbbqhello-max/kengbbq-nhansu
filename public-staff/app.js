@@ -1,9 +1,8 @@
 // Web KẺNG NV (dành cho nhân viên): 6 mục.
 import { bootApp } from '/core.js';
-import { trangChu, dangKyCa, lichCa, xinDuyet, danhGia, gopY } from '/pages.js';
+import { trangChu, dangKyCa, lichCa, xinDuyet, danhGia, gopY, booking } from '/pages.js';
 import { feedbackKhach } from '/feedback.js';
 import { danhGia as danhGiaNhanSu } from '/danhgia.js';
-import { thongKeKhach } from '/khach.js';
 
 bootApp({
   brand: 'KẺNG NV', sub: 'Nhân viên', home: 'trang-chu', pending: false, join: true, maxTabs: 5,
@@ -18,8 +17,16 @@ bootApp({
     { id: 'danh-gia', label: 'Đánh giá của tôi', short: 'Đánh giá', icon: 'star' },
     { id: 'feedback-khach', label: 'Feedback khách hàng', icon: 'bell' },
     { id: 'danh-gia-nhan-su', label: 'Đánh giá nhân sự', icon: 'checkc', lead: true }, // chỉ nhân viên giữ chức vụ Leader thấy
-    { id: 'thong-ke-khach', label: 'Thống kê khách hàng', icon: 'users', lead: true },
+    { id: 'booking', label: 'Booking khách', short: 'Booking', icon: 'table' },
     { id: 'gop-y', label: 'Gửi góp ý cho Tổng', short: 'Góp ý', icon: 'hand' },
   ],
-  pages: { 'trang-chu': trangChu, 'dang-ky-ca': dangKyCa, 'lich-ca': lichCa, 'xin-duyet': xinDuyet, 'danh-gia': danhGia, 'feedback-khach': feedbackKhach, 'danh-gia-nhan-su': el => danhGiaNhanSu(el), 'thong-ke-khach': thongKeKhach, 'gop-y': gopY },
+  pages: { 'trang-chu': trangChu, 'dang-ky-ca': dangKyCa, 'lich-ca': lichCa, 'xin-duyet': xinDuyet, 'danh-gia': danhGia, 'feedback-khach': feedbackKhach, 'danh-gia-nhan-su': el => danhGiaNhanSu(el), 'booking': booking, 'gop-y': gopY },
 });
+
+// Lịch ca và Booking tự cập nhật: mỗi 60 giây và khi mở lại app (quản lý đổi lịch là thấy ngay).
+const refresh = () => {
+  const page = { '#/lich-ca': lichCa, '#/booking': booking }[location.hash], view = document.querySelector('#view');
+  if (page && view && !document.hidden && !document.querySelector('dialog[open]')) page(view).catch(() => {});
+};
+setInterval(refresh, 60000);
+document.addEventListener('visibilitychange', refresh);

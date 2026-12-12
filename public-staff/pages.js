@@ -146,3 +146,15 @@ export async function gopY(el) {
     toast('Đã gửi góp ý, cảm ơn bạn!'); gopY(el);
   });
 }
+
+// ---------- booking khách của chi nhánh mình: hôm nay và 7 ngày tới; Leader được đổi trạng thái ----------
+const BK = { moi: ['Mới', 'warn'], xacnhan: ['Đã xác nhận', 'accent'], daden: ['Đã đến', 'ok'], khongden: ['Không đến', 'bad'], huy: ['Đã hủy', ''] };
+export async function booking(el) {
+  const { list } = await api('/api/bookings'), days = [...new Set(list.map(b => b.date))];
+  const row = b => `<li><div style="flex:1;min-width:0"><b>${esc(b.time)} · ${esc(b.name)} · ${b.guests} khách</b>
+      <div class="muted">${esc(shortBr(b.branch))}${b.phone ? ` · <a href="tel:${esc(b.phone)}">${esc(b.phone)}</a>` : ''}${b.note ? ' · ' + esc(b.note) : ''}</div>
+      ${b.lead ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${['xacnhan', 'daden', 'khongden', 'huy'].filter(s => s !== b.status).map(s => `<button class="sm" data-bk="${b.id}" data-br="${b.branch_id}" data-st="${s}">${BK[s][0]}</button>`).join('')}</div>` : ''}</div>
+    <span class="badge ${BK[b.status]?.[1] || ''}">${BK[b.status]?.[0] || esc(b.status)}</span></li>`;
+  el.innerHTML = `<div class="page-head"><h1>Booking khách</h1></div>` + (days.map(d => `<div class="card"><h2>${gi('calendar')} ${d === today() ? 'Hôm nay' : dow(d)} ${dmy(d)}</h2><ul class="list">${list.filter(b => b.date === d).map(row).join('')}</ul></div>`).join('') || '<div class="card empty">Chưa có booking nào trong 7 ngày tới.</div>');
+  $$('[data-bk]', el).forEach(btn => btn.onclick = safe(async () => { await post(`/api/bookings/${btn.dataset.bk}/status`, { branch_id: Number(btn.dataset.br), status: btn.dataset.st }); toast('Đã cập nhật'); booking(el); }));
+}

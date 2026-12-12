@@ -66,11 +66,6 @@ export async function seedDemo({ run, q, hashPw, addDays, dateStr, toUtc, shiftS
   // feedback khách và thống kê khách mẫu (theo sheet của quán); ngày -5 cố ý thiếu số bàn/khách để thử chỗ trống
   const FB = [['Chê', 'Đồ ăn', 'Lòng bò ăn bị dai khách nhai không nổi', 'Đổi món khác và xin lỗi khách'], ['Khen', 'Nhân viên', 'Nhân viên nhiệt tình, chụp hình đẹp', ''], ['Đóng góp', 'Cơ sở vật chất', 'Nên gắn thêm máy hút khói cho bàn nhỏ', 'Cảm ơn khách đã góp ý'], ['Chê', 'Đồ ăn', 'Salad dầu giấm nhạt', ''], ['Khen', 'Không gian', 'Không gian chill, view thoáng mát', '']];
   for (const b of [1, 2]) for (const [i, f] of FB.entries()) await run('insert into nv_cust_feedback (branch_id, date, kind, category, content, solution, thanked, created_by, created_at) values (?,?,?,?,?,?,?,?,?)', b, addDays(today, -(i % 4)), f[0], f[1], f[2], f[3], i % 2, b === 1 ? lan : ngoc, nowIso);
-  const GE = ['Nam nữ cân bằng', 'Nữ nhiều hơn Nam', 'Nam nhiều hơn nữ'], CR = ['HSSV', 'Nhân viên văn phòng', 'Cặp đôi', 'Gia đình'];
-  for (const b of [1, 2]) for (let i = 1; i <= 14; i++) {
-    const t = 18 + (i * 7 + b) % 25, g = Math.round(t * 2.6), gap = i === 5;
-    await run('insert into nv_cust_stats (branch_id, date, revenue, tables_n, guests, gender, crowd, created_by, created_at) values (?,?,?,?,?,?,?,?,?)', b, addDays(today, -i), t * 480000 + i * 13000, gap ? null : t, gap ? null : g, gap ? '' : GE[i % 3], gap ? '' : CR[i % 4], null, nowIso);
-  }
   // đánh giá hằng ngày 3 tuần qua theo mẫu của quán: đa số 100, thỉnh thoảng 75 hoặc 50
   for (const b of [1, 2]) {
     const crit = await q('select id, name, weight from nv_eval_criteria where branch_id = ? order by sort', b);

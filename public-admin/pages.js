@@ -74,11 +74,11 @@ export async function xepCa(el) {
   const freeOf = (uid, d) => av.items.filter(a => a.user_id === uid && a.date === d).map(a => shifts.find(s => s.id === a.shift_id)).filter(Boolean);
   const submitted = new Map(av.weeks.map(w => [w.user_id, w]));
   const cell = (u, d) => { const rs = rows.filter(r => r.user_id === u.id && r.date === d), fr = freeOf(u.id, d);
-    return `<td class="cell" data-u="${u.id}" data-d="${d}">${rs.map(r => { const s = shifts.find(x => x.id === r.shift_id); return s ? `<span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span>` : ''; }).join('')}
-      ${fr.length ? `<div class="frees" title="Rảnh: ${esc(fr.map(s => s.name).join(', '))}">${fr.map(s => `<i class="${shc(s.id)}">${esc(letter(s.name))}</i>`).join('')}</div>` : ''}${!rs.length && !fr.length ? '<span class="plus-ico">+</span>' : ''}</td>`; };
+    return `<td class="cell ${d < td ? 'ro' : ''}" data-u="${u.id}" data-d="${d}">${rs.map(r => { const s = shifts.find(x => x.id === r.shift_id); return s ? `<span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span>` : ''; }).join('')}
+      ${fr.length ? `<div class="frees" title="Rảnh: ${esc(fr.map(s => s.name).join(', '))}">${fr.map(s => `<i class="${shc(s.id)}">${esc(letter(s.name))}</i>`).join('')}</div>` : ''}${!rs.length && !fr.length ? `<span class="plus-ico">${d < td ? '–' : '+'}</span>` : ''}</td>`; };
   const groups = [...positions.map(p => ({ p, list: staff.filter(u => u.position_id === p.id) })), { p: { name: 'Chưa có chức vụ' }, list: staff.filter(u => !positions.some(p => p.id === u.position_id)) }].filter(g => g.list.length);
   el.innerHTML = `<div class="page-head"><h1>Xếp ca tuần</h1><div class="week-nav"><button data-w="-7" aria-label="Tuần trước">${back}</button><b>${dmy(from)} – ${dmy(to)}</b><button data-w="7" aria-label="Tuần sau">${ic('arrow')}</button><button data-w="0" class="sm">Tuần sau</button></div></div>
-    <div class="card"><div class="legend-row">${shifts.map(s => `<span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span>`).join('')}<span class="free-key"><i>S</i> Nhân viên báo rảnh ca đó</span><span class="muted">Bấm vào ô để chọn ca</span>
+    <div class="card"><div class="legend-row">${shifts.map(s => `<span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span>`).join('')}<span class="free-key"><i>S</i> Nhân viên báo rảnh ca đó</span><span class="muted">Bấm vào ô để chọn ca. Ngày đã qua bị khóa.</span>
       <button class="sm" id="copy" style="margin-left:auto">${ic('undo')} Chép từ tuần trước</button></div>
       <div class="plan-wrap"><table class="plan"><thead><tr><th>Nhân viên</th>${days.map(d => `<th class="${d === td ? 'tdy' : ''}">${dow(d)}<small>${dmy(d)}</small></th>`).join('')}</tr></thead>
       <tbody>${groups.map(g => `<tr class="grp"><th colspan="8">${esc(g.p.name)}</th></tr>${g.list.map(u => `<tr><th class="who">${esc(u.name)}${submitted.has(u.id) ? '' : ' <span class="nosub" title="Chưa gửi đăng ký ca tuần này">•</span>'}</th>${days.map(d => cell(u, d)).join('')}</tr>`).join('')}`).join('')}</tbody></table></div></div>
@@ -91,7 +91,7 @@ export async function xepCa(el) {
     if (!await confirmBox('Chép ca đã xếp của tuần trước sang tuần này? Ca đã có sẽ được giữ nguyên.')) return;
     const r = await post('/api/roster/copy-week', { from: addDays(from, -7), to: from }); toast(`Đã chép ${r.copied} ca`); xepCa(el);
   });
-  $$('td.cell', el).forEach(td => td.onclick = () => {
+  $$('td.cell:not(.ro)', el).forEach(td => td.onclick = () => {
     const u = staff.find(x => x.id === Number(td.dataset.u)), d = td.dataset.d, have = new Set(rows.filter(r => r.user_id === u.id && r.date === d).map(r => r.shift_id)), fr = new Set(freeOf(u.id, d).map(s => s.id)), w = submitted.get(u.id);
     const m = modal(`<h2>${esc(u.name)} · ${dow(d)} ${dmyFull(d)}</h2>${w?.note ? `<p class="muted">Ghi chú của nhân viên: “${esc(w.note)}”</p>` : ''}${w ? '' : '<p class="muted">Nhân viên này chưa gửi đăng ký ca tuần này.</p>'}
       <form id="f"><div class="checks">${shifts.map(s => `<label class="check"><input type="checkbox" value="${s.id}" ${have.has(s.id) ? 'checked' : ''}> <span><b>${esc(s.name)}</b> ${s.start}–${s.end}${fr.has(s.id) ? ' <span class="badge ok">rảnh</span>' : w ? ' <span class="badge">không đăng ký</span>' : ''}</span></label>`).join('')}</div>

@@ -58,3 +58,7 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - 2026-12-12: đã deploy vai Leader lên web thật (commit fb69f46); Supabase đã thêm cột.
 
 - Sửa lỗi: trên điện thoại, tài khoản Leader chỉ thấy "Tổng quan" ở thanh dưới (mất Đánh giá, Nhân viên, Ca làm). Đã duyệt và deploy 2026-12-12.
+
+- 2026-12-12 (đã code, CHỜ DUYỆT demo, chưa deploy): bỏ Thống kê khách (bảng cust_stats giữ lại để chép sang QL Khách Hàng); web nhân viên có mục Booking khách (chi nhánh mình, hôm nay + 7 ngày; chỉ Leader thấy số điện thoại và đổi trạng thái; cần biến KH_URL); Lịch ca và Booking tự cập nhật mỗi 60 giây.
+
+- Lịch ngày đã qua bị khóa (cả quản lý chi nhánh và tổng), kể cả khi chép tuần. Chờ duyệt demo.
