@@ -29,8 +29,17 @@ const hbars = (list, unit) => { const max = Math.max(1, ...list.map(x => x.hours
 
 // ---------- tổng quan ----------
 let dashDays = 7;
-export async function tongQuan(el) {
-  const d = await api('/api/dashboard?days=' + dashDays);
+// Hiện ngay số lần trước (khóa thao tác) rồi vẽ lại bằng số mới, để khỏi ngồi chờ.
+let seq = 0;
+async function cachedFirst(el, url, paint) {
+  const key = 'swr:' + ctx.user.id + ':' + (localStorage.getItem('nv-branch') || '') + ':' + url, n = ++seq, here = location.hash, old = localStorage.getItem(key);
+  if (old) { paint(JSON.parse(old)); [...el.children].forEach(c => (c.inert = true)); el.insertAdjacentHTML('afterbegin', '<div class="notice">Đang cập nhật số liệu…</div>'); }
+  const d = await api(url); if (n !== seq || location.hash !== here) return;
+  try { localStorage.setItem(key, JSON.stringify(d)); } catch {}
+  paint(d);
+}
+export const tongQuan = el => cachedFirst(el, '/api/dashboard?days=' + dashDays, d => paintTongQuan(el, d));
+function paintTongQuan(el, d) {
   const P = k => ctx.user.perms.includes(k); // Leader chỉ thấy phần được phép
   const kpi = (icon, label, val, note, cls = '') => `<div class="tile kpi ${cls}"><div class="kh">${gi(icon)}<span>${label}</span></div><div class="big">${val}</div><div class="muted">${note}</div></div>`;
   el.innerHTML = `<div class="page-head"><h1>Tổng quan</h1><div class="tabs">${[7, 30, 90].map(n => `<button data-n="${n}" class="${n === dashDays ? 'on' : ''}">${n} ngày</button>`).join('')}</div></div>
@@ -145,8 +154,9 @@ function ccDetail(uid, rows, shifts, done, locked) {
 // ---------- bảng lương: chốt cuối tháng, gửi phiếu, xuất PDF/PNG (mỗi chi nhánh một phần của phiếu) ----------
 let lgMonth = monthOf(today());
 const slipBadge = s => !s.full ? '<span class="badge">Chi nhánh phụ</span>' : s.sent_at ? '<span class="badge ok">Đã xác nhận</span>' : s.locked ? '<span class="badge accent">Đã chốt</span>' : '<span class="badge">Tạm tính</span>';
-export async function bangLuong(el) {
-  const { locked, list, confirm } = await api('/api/luong?month=' + lgMonth), mains = list.filter(p => p.is_main), sec = k => list.reduce((a, p) => a + (p.sec?.[k] || 0), 0), full = k => mains.reduce((a, p) => a + (p.slip[k] || 0), 0);
+export const bangLuong = el => cachedFirst(el, '/api/luong?month=' + lgMonth, d => paintBangLuong(el, d));
+function paintBangLuong(el, { locked, list, confirm }) {
+  const mains = list.filter(p => p.is_main), sec = k => list.reduce((a, p) => a + (p.sec?.[k] || 0), 0), full = k => mains.reduce((a, p) => a + (p.slip[k] || 0), 0);
   el.innerHTML = `<div class="page-head"><h1>Bảng lương</h1>${monthNav(lgMonth)}<button id="xl">${ic('upload')} Xuất Excel</button></div>
     ${confirm.total && lgMonth < today().slice(0, 7) ? `<div class="card lock-bar" style="${confirm.sent < confirm.total ? (confirm.overdue ? 'border-color:var(--danger,#b3261e)' : 'border-color:var(--warn,#c77700)') : ''}"><div>${gi('receipt')} <b>Xác nhận phiếu lương:</b> đã xác nhận ${confirm.sent}/${confirm.total} phiếu. ${confirm.sent >= confirm.total ? 'Nhân viên sẽ thấy phiếu từ đầu ngày ' + dmyFull(confirm.release) + '.' : confirm.overdue ? '<b class="minus">Đã quá hạn (hết ngày ' + dmyFull(confirm.deadline) + ').</b> Hãy xác nhận ngay.' : 'Hạn chậm nhất hết ngày ' + dmyFull(confirm.deadline) + '. Nhân viên sẽ thấy phiếu từ đầu ngày ' + dmyFull(confirm.release) + '.'}</div></div>` : ''}<div class="card lock-bar"><div>${locked ? `${gi('key')} <b>Đã chốt lương</b> ${monthLabel(lgMonth)} của chi nhánh này. Số công, thưởng, trừ đã khóa.` : `${gi('clock')} <b>Đang tạm tính.</b> Hệ thống tự chốt vào ngày cuối tháng, bạn cũng có thể chốt ngay.`}</div>
       <div class="row-btn">${locked ? `<button id="send" class="primary">${ic('send')} Xác nhận phiếu lương</button><button id="unlock" class="danger">Mở chốt</button>` : '<button id="lock" class="primary">Chốt tháng này</button>'}</div></div>
