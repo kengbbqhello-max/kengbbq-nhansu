@@ -12,8 +12,10 @@
     "start": "node server.js",
     "demo": "node server.js --demo",
     "test": "node --test test/",
-    "test:cloud": "node --test test/cloud-api.test.js test/cloud-sso.test.js test/cloud-summary.test.js test/cloud-leader.test.js",
-    "demo:cloud": "node demo-cloud.mjs"
+    "test:cloud": "node --test test/cloud-api.test.js test/cloud-sso.test.js test/cloud-summary.test.js test/cloud-leader.test.js test/pg-tx.test.js test/build-integrity.test.js test/safe.test.js",
+    "demo:cloud": "node demo-cloud.mjs",
+    "build:admin": "node build.mjs admin",
+    "build:staff": "node build.mjs staff"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3"
