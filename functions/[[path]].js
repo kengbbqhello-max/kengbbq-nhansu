@@ -4,10 +4,21 @@ import { connectPostgres, readCache } from '../src/cloud/pg.js';
 
 const apps = new Map(); // dựng 1 lần mỗi isolate
 export async function onRequest({ request, env, waitUntil }) {
+  const t0 = Date.now();
   const url = env.HYPERDRIVE?.connectionString || env.DATABASE_URL;
   if (!url) return Response.json({ error: 'Chưa cấu hình kết nối database (Hyperdrive hoặc DATABASE_URL)' }, { status: 500 });
   const site = env.APP_MODE === 'staff' ? 'staff' : 'admin';
   if (!apps.has(site)) apps.set(site, createApp({ site, syncSecret: env.SYNC_SECRET || '', staffUrl: env.STAFF_URL || '' }));
-  const { db: raw, close } = connectPostgres(url, { ssl: !env.HYPERDRIVE }), db = request.method === 'GET' ? readCache(raw) : raw;
-  try { return await apps.get(site).handle(request, { db, assets: r => env.ASSETS.fetch(r) }); } finally { waitUntil(close()); }
+  const { db: raw, stats, close } = connectPostgres(url, { ssl: !env.HYPERDRIVE, max: 4 });
+  const db = request.method === 'GET' ? readCache(raw) : raw;
+  try {
+    const res = await apps.get(site).handle(request, { db, assets: r => env.ASSETS.fetch(r), waitUntil });
+    const total = Date.now() - t0;
+    const h = new Headers(res.headers);
+    h.set('Server-Timing', `db;dur=${stats.dbMs};desc="q=${stats.queries}", total;dur=${total}`);
+    if (res.status >= 500 || total > 500) {
+      console.log(JSON.stringify({ app: `nhansu:${site}`, method: request.method, path: new URL(request.url).pathname, status: res.status, total, dbMs: stats.dbMs, queries: stats.queries }));
+    }
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+  } finally { waitUntil(close()); }
 }

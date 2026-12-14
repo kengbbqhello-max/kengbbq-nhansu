@@ -34,7 +34,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   const branch = localStorage.getItem('nv-branch'); // quản lý tất cả chi nhánh: chi nhánh đang chọn
   const res = await fetch(path, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(branch ? { 'X-Branch': branch } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith('/api/auth/')) { location.reload(); throw new Error('Vui lòng đăng nhập'); }
+  if (res.status === 401 && !path.startsWith('/api/auth/')) { try { sessionStorage.removeItem('me:v1'); } catch {} location.reload(); throw new Error('Vui lòng đăng nhập'); }
   if (!res.ok) throw new Error(data.error || 'Có lỗi xảy ra');
   return data;
 }
@@ -46,7 +46,18 @@ export function toast(msg, isError = false) {
   t.textContent = msg; t.className = isError ? 'err' : ''; t.style.display = 'block';
   clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = 'none'), isError ? 5000 : 2500);
 }
-export const safe = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, true); } };
+export const safe = fn => {
+  let busy = false;
+  return async function (...a) {
+    if (busy) return;
+    const ev = a[0], btn = ev?.submitter || (ev?.currentTarget?.matches?.('button') ? ev.currentTarget : ev?.currentTarget?.querySelector?.('button[type="submit"], button.primary'));
+    busy = true;
+    const prevDis = btn?.disabled;
+    if (btn && !prevDis) btn.disabled = true;
+    try { return await fn.apply(this, a); } catch (e) { toast(e.message, true); }
+    finally { busy = false; if (btn && !prevDis) btn.disabled = false; }
+  };
+};
 
 // Hộp thoại: trả về phần tử <dialog>; nút có data-close đóng hộp.
 export function modal(html, cls = '') {
@@ -94,8 +105,16 @@ const currentId = () => (location.hash.replace(/^#\/?/, '').split('?')[0]) || ''
 export async function bootApp(cfg) {
   let items = cfg.items, pageIds = new Set(items.map(i => i.id));
   const brandHtml = () => `<a class="brand" href="#/"><img src="/logo.png" alt="Logo Kẻng BBQ"><span><b>${esc(cfg.brand)}</b><small>${esc(ctx.shop.name)} · ${esc(cfg.sub)}</small></span></a>`;
-  let me;
-  try { me = await api('/api/auth/me'); } catch { return renderAuth(cfg, (await api('/api/auth/hint').catch(() => ({}))).hint); }
+  let cachedMe = null;
+  try { cachedMe = JSON.parse(sessionStorage.getItem('me:v1') || 'null'); } catch {}
+  const freshP = api('/api/auth/me').then(d => { try { sessionStorage.setItem('me:v1', JSON.stringify(d)); } catch {} return d; });
+  let me = cachedMe;
+  if (!me) {
+    try { me = await freshP; } catch { return renderAuth(cfg, (await api('/api/auth/hint').catch(() => ({}))).hint); }
+  } else {
+    freshP.then(d => { if (d.user?.id !== me.user?.id || d.user?.role !== me.user?.role || d.shop?.bid !== me.shop?.bid) location.reload(); })
+      .catch(() => { try { sessionStorage.removeItem('me:v1'); } catch {} location.reload(); });
+  }
   Object.assign(ctx, { user: me.user, shop: me.shop, roles: me.roles });
   items = items.filter(i => (!i.chain || (me.user.role === 'admin' && !me.user.branch_id)) && (!i.lead || me.shop.lead?.length) && (!i.perm || (me.user.perms || []).includes(i.perm))); pageIds = new Set(items.map(i => i.id)); // mục chain: chỉ admin quản lý chuỗi
   const maxTabs = cfg.maxTabs || 4, noMore = items.length <= maxTabs; // thanh dưới điện thoại: tối đa maxTabs mục, nhiều hơn thì thêm nút "Thêm"
@@ -118,13 +137,13 @@ export async function bootApp(cfg) {
     const t = e.target.closest('[data-pw],[data-logout],[data-more],[data-close]'); if (!t) return;
     if (t.hasAttribute('data-more')) return sheet.showModal();
     if (t.hasAttribute('data-close') && t.closest('.sheet')) return sheet.close();
-    if (t.hasAttribute('data-logout')) { await post('/api/auth/logout'); location.hash = ''; location.reload(); return; }
+    if (t.hasAttribute('data-logout')) { try { sessionStorage.removeItem('me:v1'); } catch {} await post('/api/auth/logout'); location.hash = ''; location.reload(); return; }
     if (t.hasAttribute('data-pw')) { sheet?.open && sheet.close(); changePassword(); }
   });
   sheet?.addEventListener('click', e => { if (e.target.closest('a')) sheet.close(); });
 
   const refreshPending = async () => {
-    if (!cfg.pending) return;
+    if (!cfg.pending || document.hidden) return;
     const { n } = await api('/api/pending').catch(() => ({ n: 0 })), a = $('#pendAlert'), b = $('#bell'); if (!a) return;
     a.hidden = !n; b.hidden = !n; $('#bellCount').textContent = n; a.innerHTML = `${ic('bell')} <b>${n}</b> việc đang chờ duyệt`;
   };
@@ -147,11 +166,11 @@ function renderBranchBar() {
   const bar = $('#branchBar'), s = ctx.shop;
   if (ctx.user.role !== 'admin') { // Leader làm Leader ở nhiều chi nhánh: chọn chi nhánh đang làm việc
     bar.innerHTML = `<label class="bb-label" for="branchSel">${gi('store')} Leader tại</label><select id="branchSel" aria-label="Chọn chi nhánh">${s.lead.map(b => `<option value="${b.id}" ${b.id === s.lead_bid ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`;
-    return ($('#branchSel').onchange = e => { localStorage.setItem('nv-branch', e.target.value); location.reload(); });
+    return ($('#branchSel').onchange = e => { try { sessionStorage.removeItem('me:v1'); } catch {} localStorage.setItem('nv-branch', e.target.value); location.reload(); });
   }
   if (!s.all) return (bar.innerHTML = `<span class="bb-label">${gi('store')} <b>${esc(s.name)}</b></span>`);
   bar.innerHTML = `<label class="bb-label" for="branchSel">${gi('store')} Chi nhánh</label><select id="branchSel" aria-label="Chọn chi nhánh">${s.branches.map(b => `<option value="${b.id}" ${b.id === s.bid ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`;
-  $('#branchSel').onchange = e => { localStorage.setItem('nv-branch', e.target.value); location.reload(); };
+  $('#branchSel').onchange = e => { try { sessionStorage.removeItem('me:v1'); } catch {} localStorage.setItem('nv-branch', e.target.value); location.reload(); };
 }
 
 function changePassword() {

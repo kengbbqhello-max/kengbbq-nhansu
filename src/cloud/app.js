@@ -7,7 +7,8 @@
 //   node server.js --demo    → dữ liệu mẫu trong bộ nhớ, tắt là mất
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import bwipjs from 'bwip-js';
+import { renderSVG } from 'uqr';
+import { edgeCacheJson } from './pg.js';
 import { nvSummary } from './summary.js';
 import { verifySsoWeb, ssoFail } from './sso.js';
 
@@ -106,7 +107,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     if (m && ID_TABLES.has(m[1]) && !/on conflict/i.test(sql)) return { lastInsertRowid: await cur().insert(sql, ...a), changes: 1 };
     return cur().run(sql, ...a);
   };
-  const tx = fn => { const st = als.getStore(); return st.inTx ? fn() : st.db.tx(t => als.run({ db: t, inTx: true }, fn)); };
+  const tx = fn => { const st = als.getStore(); return st.inTx ? fn() : st.db.tx(t => als.run({ ...st, db: t, inTx: true }, fn)); };
   // Mật khẩu băm bcrypt ngay trong Postgres (Worker gói Free chỉ có 10ms CPU).
   const hashPw = async pw => (await q1("select extensions.crypt(?, extensions.gen_salt('bf', 10)) h", pw)).h;
   const checkPw = async (pw, h) => /^\$2[aby]\$/.test(String(h)) ? (await q1('select extensions.crypt(?, ?) = ? ok', pw, h, h)).ok : false;
@@ -121,13 +122,19 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   const setSetting = async (b, k, v) => await run('insert into nv_settings values (?, ?, ?) on conflict (branch_id, key) do update set value = excluded.value', b, k, v);
   const branchName = async id => (await q1('select name from nv_branches where id = ?', id))?.name || '';
   async function upsertBranch({ id, name, address = '', active = 1 }) {
+    const act = active ? 1 : 0;
     const had = await q1('select 1 from nv_branches where id = ?', id);
-    await run('insert into nv_branches (id, name, address, active) values (?, ?, ?, ?) on conflict(id) do update set name = excluded.name, address = excluded.address, active = excluded.active', id, name, address, active ? 1 : 0);
+    await run(`insert into nv_branches (id, name, address, active) values (?, ?, ?, ?)
+      on conflict(id) do update set name = excluded.name, address = excluded.address, active = excluded.active
+      where (nv_branches.name, nv_branches.address, nv_branches.active) is distinct from (excluded.name, excluded.address, excluded.active)`, id, name, address, act);
     if (had) return;
     await setSetting(id, 'join_code', crypto.randomBytes(3).toString('hex').toUpperCase());
-    for (const [i, n] of DEFAULT_POSITIONS.entries()) await run('insert into nv_positions (branch_id, name, sort) values (?, ?, ?)', id, n, i + 1);
-    for (const [n, s, e, p] of DEFAULT_SHIFTS) await run('insert into nv_shifts (branch_id, name, start, "end", pay) values (?, ?, ?, ?, ?)', id, n, s, e, p);
-    for (const [i, [n, w]] of DEFAULT_CRITERIA.entries()) await run('insert into nv_eval_criteria (branch_id, name, weight, sort) values (?, ?, ?, ?)', id, n, w, i + 1);
+    await run('insert into nv_positions (branch_id, name, sort) select ?, u.n, u.s from unnest(?::text[], ?::int[]) as u(n, s)',
+      id, DEFAULT_POSITIONS, DEFAULT_POSITIONS.map((_, i) => i + 1));
+    await run('insert into nv_shifts (branch_id, name, start, "end", pay) select ?, u.n, u.s, u.e, u.p from unnest(?::text[], ?::text[], ?::text[], ?::int[]) as u(n, s, e, p)',
+      id, DEFAULT_SHIFTS.map(x => x[0]), DEFAULT_SHIFTS.map(x => x[1]), DEFAULT_SHIFTS.map(x => x[2]), DEFAULT_SHIFTS.map(x => x[3]));
+    await run('insert into nv_eval_criteria (branch_id, name, weight, sort) select ?, u.n, u.w, u.s from unnest(?::text[], ?::int[], ?::int[]) as u(n, w, s)',
+      id, DEFAULT_CRITERIA.map(x => x[0]), DEFAULT_CRITERIA.map(x => x[1]), DEFAULT_CRITERIA.map((_, i) => i + 1));
     await ensureLead(id);
   }
   // Mọi chi nhánh đều có chức vụ Leader và Trưởng ca (chi nhánh cũ được thêm khi mở app; đã có chức vụ trùng tên thì chỉ gắn nhãn).
@@ -266,14 +273,98 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   }
   // Phiếu lương: quản lý xác nhận (gửi) từ ngày 1 đến hết ngày 3 tháng sau; nhân viên chỉ thấy từ đầu ngày 4.
   const releaseDate = mo => addMonth(mo, 1) + '-04', deadlineDate = mo => addMonth(mo, 1) + '-03', released = mo => dateStr(now()) >= releaseDate(mo);
-  const isLocked = async (b, mo) => (await q1('select state from nv_locks where branch_id = ? and month = ?', b, mo))?.state === 'locked';
+  const isLocked = async (b, mo) => { await autoLock(); return (await q1('select state from nv_locks where branch_id = ? and month = ?', b, mo))?.state === 'locked'; };
   const assertOpen = async (b, mo) => { if (await isLocked(b, mo)) throw bad(`Tháng ${mo.slice(5)}/${mo.slice(0, 4)} của chi nhánh này đã chốt lương. Hãy mở chốt ở Bảng lương nếu cần sửa.`, 409); };
+  // Batch tính phiếu lương cho nhiều nhân viên cùng lúc (8 truy vấn song song thay vì ~10*N tuần tự).
+  async function batchSlips(users, mo, { bid = null, fullFn = () => true } = {}) {
+    if (!users.length) return new Map();
+    const uids = users.map(u => u.id), from = mo + '-01', to = mo + '-31';
+    const [allMem, allSnaps, allCks, allAdj, allSent, allAdv, allPays, allSet, allBr, allPos] = await Promise.all([
+      q('select * from nv_members where user_id = any(?::int[])', uids),
+      q('select * from nv_payslips where user_id = any(?::int[]) and month = ?', uids, mo),
+      q('select c.*, sh.pay as shift_pay from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = any(?::int[]) and c.date between ? and ? and c.out_at is not null', uids, from, to),
+      q('select * from nv_adjustments where user_id = any(?::int[]) and month = ? order by id', uids, mo),
+      q('select user_id, sent_at from nv_payslip_sent where user_id = any(?::int[]) and month = ?', uids, mo),
+      q("select user_id, coalesce(sum(amount), 0) n from nv_requests where user_id = any(?::int[]) and type = 'ung_luong' and status = 'duyet' and date between ? and ? group by user_id", uids, from, to),
+      q('select * from nv_payments where user_id = any(?::int[]) and month = ? order by id', uids, mo),
+      q('select branch_id, key, value from nv_settings'),
+      q('select id, name from nv_branches'),
+      q('select id, name from nv_positions'),
+    ]);
+    const brMap = new Map(allBr.map(b => [b.id, b.name]));
+    const posMap = new Map(allPos.map(p => [p.id, p.name]));
+    const setMap = new Map();
+    for (const r of allSet) { let o = setMap.get(r.branch_id); if (!o) { o = { ...BRANCH_SETTINGS }; setMap.set(r.branch_id, o); } o[r.key] = r.value; }
+    const snapMap = new Map(allSnaps.map(s => [`${s.user_id}:${s.branch_id}`, s]));
+    const memMap = new Map(), memList = new Map();
+    for (const m of allMem) { memMap.set(`${m.user_id}:${m.branch_id}`, m); (memList.get(m.user_id) || memList.set(m.user_id, []).get(m.user_id)).push(m); }
+    const ckMap = new Map();
+    for (const c of allCks) { const k = `${c.user_id}:${c.branch_id}`; (ckMap.get(k) || ckMap.set(k, []).get(k)).push(c); }
+    const adjMap = new Map();
+    for (const a of allAdj) { const k = `${a.user_id}:${a.branch_id}`; (adjMap.get(k) || adjMap.set(k, []).get(k)).push(a); }
+    const sentMap = new Map(allSent.map(s => [s.user_id, s.sent_at]));
+    const advMap = new Map(allAdv.map(a => [a.user_id, a.n]));
+    const payMap = new Map();
+    for (const p of allPays) (payMap.get(p.user_id) || payMap.set(p.user_id, []).get(p.user_id)).push(p);
+
+    const out = new Map();
+    for (const user of users) {
+      const full = !!fullFn(user);
+      const uMems = memList.get(user.id) || [];
+      const bIds = [...new Set([...uMems.map(m => m.branch_id), ...allSnaps.filter(s => s.user_id === user.id).map(s => s.branch_id)])].sort((a, b) => a - b);
+      let sections = bIds.map(b => {
+        const snap = snapMap.get(`${user.id}:${b}`);
+        if (snap) return { ...JSON.parse(snap.data), locked: true, locked_at: snap.locked_at };
+        const m = memMap.get(`${user.id}:${b}`);
+        if (!m) return null;
+        const s = setMap.get(b) || BRANCH_SETTINGS, std = Number(s.std_days) || 26, fine = Number(s.late_fine) || 0;
+        const cks = ckMap.get(`${user.id}:${b}`) || [];
+        const days = new Set(cks.map(c => c.date));
+        let hours = 0, base = 0, lateMin = 0, earlyMin = 0, lateCount = 0;
+        for (const c of cks) {
+          const h = Math.max(0, (new Date(c.out_at) - new Date(c.in_at)) / 3600e3);
+          hours += h; lateMin += c.late_min; earlyMin += c.early_min; if (c.late_min) lateCount++;
+          if (m.pay_type === 'ca') base += c.shift_pay || m.rate; else if (m.pay_type === 'gio') base += Math.round(h * m.rate);
+        }
+        if (m.pay_type === 'thang') base = Math.round(m.rate * Math.min(1, days.size / std));
+        const adj = adjMap.get(`${user.id}:${b}`) || [];
+        const plus = adj.filter(a => a.kind !== 'tru').reduce((x, a) => x + a.amount, 0), minus = adj.filter(a => a.kind === 'tru').reduce((x, a) => x + a.amount, 0), lateFine = lateCount * fine;
+        return { branch_id: b, branch_name: brMap.get(b) || '', position: posMap.get(m.position_id) || '', pay_type: m.pay_type, rate: m.rate, days: days.size, hours: Math.round(hours * 100) / 100,
+          late_count: lateCount, late_min: lateMin, early_min: earlyMin, base, plus, minus, late_fine: lateFine, subtotal: Math.max(0, base + plus - minus - lateFine), adjustments: adj, locked: false };
+      }).filter(Boolean);
+      if (!full && bid !== null) sections = sections.filter(s => s.branch_id === bid);
+      const total = sections.reduce((x, s) => x + s.subtotal, 0);
+      const advance = full ? (advMap.get(user.id) || 0) : 0;
+      const pays = full ? (payMap.get(user.id) || []) : [], paid = pays.reduce((x, p) => x + p.amount, 0);
+      const mainMem = uMems.find(m => m.is_main);
+      out.set(user.id, {
+        user_id: user.id, name: user.name, position: mainMem ? (posMap.get(mainMem.position_id) || '') : '',
+        bank_name: full ? user.bank_name || '' : '', bank_acc: full ? user.bank_acc || '' : '', bank_holder: full ? user.bank_holder || '' : '',
+        month: mo, full, sections, days: sections.reduce((x, s) => x + s.days, 0), hours: Math.round(sections.reduce((x, s) => x + s.hours, 0) * 100) / 100,
+        total, advance, paid, payments: pays, due: full ? total - advance - paid : null,
+        locked: sections.length > 0 && sections.every(s => s.locked), locked_at: sections.find(s => s.locked_at)?.locked_at || null, sent_at: sentMap.get(user.id) || null,
+      });
+    }
+    return out;
+  }
   const membersOf = async (b, mo = null) => await q(`select u.*, m.position_id, m.pay_type, m.rate, m.is_main from nv_members m join nv_users u on u.id = m.user_id
-    where m.branch_id = ? and u.role = 'nhanvien' and u.pending = 0 ${mo ? "and (u.active = 1 or u.id in (select user_id from nv_checkins where branch_id = m.branch_id and date like '" + mo + "%'))" : ''}
+    where m.branch_id = ? and u.role = 'nhanvien' and u.pending = 0 ${mo ? "and (u.active = 1 or u.id in (select user_id from nv_checkins where branch_id = m.branch_id and date between '" + mo + "-01' and '" + mo + "-31'))" : ''}
     order by coalesce((select sort from nv_positions where id = m.position_id), 999), u.name`, b);
   async function lockBranch(b, mo) {
+    const users = await membersOf(b, mo);
+    const slips = await batchSlips(users, mo, { bid: b, fullFn: () => false });
+    const ts = now().toISOString();
+    const uids = [], datas = [];
+    for (const u of users) {
+      const sec = slips.get(u.id)?.sections.find(s => s.branch_id === b);
+      if (sec) { uids.push(u.id); datas.push(JSON.stringify(sec)); }
+    }
     await tx(async () => {
-      for (const u of await membersOf(b, mo)) await run('insert into nv_payslips values (?, ?, ?, ?, ?) on conflict (user_id, branch_id, month) do update set data = excluded.data, locked_at = excluded.locked_at', u.id, b, mo, JSON.stringify(await sectionLive(u, await memberOf(u.id, b), mo)), now().toISOString());
+      if (uids.length) {
+        await run(`insert into nv_payslips (user_id, branch_id, month, data, locked_at)
+          select u.uid, ?, ?, u.d, ? from unnest(?::int[], ?::text[]) as u(uid, d)
+          on conflict (user_id, branch_id, month) do update set data = excluded.data, locked_at = excluded.locked_at`, b, mo, ts, uids, datas);
+      }
       await run("insert into nv_locks values (?, ?, 'locked') on conflict (branch_id, month) do update set state = excluded.state", b, mo);
     });
   }
@@ -295,8 +386,12 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   const weekParam = v => { const w = v ? date(v, 'tuần') : nextWeek(); if (mondayOf(w) !== w) throw bad('Tuần phải bắt đầu từ thứ 2'); return w; };
 
   // ---------- các API ----------
-  const routes = [];
-  const R = (method, pattern, fn, { open = false } = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn, open });
+  const exactRoutes = new Map(), paramRoutes = [];
+  const R = (method, pattern, fn, { open = false } = {}) => {
+    const item = { method, fn, open };
+    if (pattern.includes(':')) paramRoutes.push({ ...item, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$') });
+    else exactRoutes.set(method + ' ' + pattern, item);
+  };
   const B = async c => { const b = await bidOf(c.user, c.req); if (!b) throw bad('Chưa có chi nhánh nào cho tài khoản này. Hãy tạo chi nhánh ở trang KẺNG BBQ TỔNG.', 409); return b; };
 
   // Quản lý cần đúng quyền. Leader (nhân viên giữ chức vụ Leader) chỉ làm được việc trong LEAD_PERMS, và chỉ ở chi nhánh mình làm Leader.
@@ -345,9 +440,10 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     const phone = phoneOf(body.phone), username = usernameOf(body.username, phone);
     const pw = String(body.password ?? ''); if (pw.length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự');
     await checkLoginIds(username, phone);
+    const pwHash = await hashPw(pw);
     await tx(async () => {
       const id = Number((await run("insert into nv_users (username, name, phone, role, pass, pending, created_at) values (?, ?, ?, 'nhanvien', ?, 1, ?)",
-        username, str(body.name, 'họ tên', { max: 80 }), phone, await hashPw(pw), now().toISOString())).lastInsertRowid);
+        username, str(body.name, 'họ tên', { max: 80 }), phone, pwHash, now().toISOString())).lastInsertRowid);
       await run('insert into nv_members (user_id, branch_id, is_main) values (?, ?, 1)', id, br.branch_id);
     });
     return { ok: true };
@@ -436,24 +532,46 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   R('POST', '/api/roster/set', async c => {
     need(c.user, 'xepca'); const bid = await B(c), { body } = c;
-    const uid = int(body.user_id, 'nhân viên', { min: 1 }), d = date(body.date), ids = (Array.isArray(body.shift_ids) ? body.shift_ids : []).map(x => int(x, 'ca', { min: 1 }));
+    const uid = int(body.user_id, 'nhân viên', { min: 1 }), d = date(body.date), ids = [...new Set((Array.isArray(body.shift_ids) ? body.shift_ids : []).map(x => int(x, 'ca', { min: 1 })))];
     await needMember(uid, bid);
     if (d < dateStr(now())) throw bad('Ngày đã qua, lịch bị khóa', 409);
-    const shifts = await amap(ids, async id => { const s = await shiftOf(id); if (!s || s.branch_id !== bid || !s.active) throw bad('Ca không thuộc chi nhánh này'); return s; });
+    const shifts = ids.length ? await q('select * from nv_shifts where id = any(?::int[]) and branch_id = ? and active = 1', ids, bid) : [];
+    if (shifts.length !== ids.length) throw bad('Ca không thuộc chi nhánh này');
     for (const s of shifts) { const x = await conflict(uid, d, s); if (x) throw bad(`Trùng giờ với ${x.name} (${x.bname}) ${x.start}–${x.end}. Một người không làm 2 chi nhánh cùng lúc.`); }
     await tx(async () => {
-      for (const r of await q('select r.* from nv_roster r join nv_shifts sh on sh.id = r.shift_id where r.user_id = ? and r.date = ? and sh.branch_id = ?', uid, d, bid)) if (!ids.includes(r.shift_id)) await run('delete from nv_roster where id = ?', r.id);
-      for (const sid of ids) await run("insert into nv_roster (user_id, date, shift_id, status) values (?, ?, ?, 'duyet') on conflict(user_id, date, shift_id) do update set status = 'duyet'", uid, d, sid);
+      await run('delete from nv_roster where user_id = ? and date = ? and shift_id in (select id from nv_shifts where branch_id = ?) and not (shift_id = any(?::int[]))', uid, d, bid, ids);
+      if (ids.length) {
+        await run("insert into nv_roster (user_id, date, shift_id, status) select ?, ?, u.s, 'duyet' from unnest(?::int[]) as u(s) on conflict(user_id, date, shift_id) do update set status = 'duyet'", uid, d, ids);
+      }
     });
     return { ok: true };
   });
   R('POST', '/api/roster/copy-week', async c => {
-    need(c.user, 'xepca'); const bid = await B(c), from = date(c.body.from), to = date(c.body.to); let n = 0, skipped = 0;
-    await tx(async () => { for (const r of await q("select r.* from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date between ? and ? and r.status = 'duyet'", bid, from, addDays(from, 6))) {
-      const d = addDays(r.date, Math.round((Date.parse(to) - Date.parse(from)) / 86400e3)), sh = await shiftOf(r.shift_id);
-      if (d < dateStr(now()) || await conflict(r.user_id, d, sh)) { skipped++; continue; } // ngày đã qua bị khóa
-      n += Number((await run("insert into nv_roster (user_id, date, shift_id, status) values (?, ?, ?, 'duyet') on conflict do nothing", r.user_id, d, r.shift_id)).changes);
-    } });
+    need(c.user, 'xepca'); const bid = await B(c), from = date(c.body.from), to = date(c.body.to);
+    const delta = Math.round((Date.parse(to) - Date.parse(from)) / 86400e3), td = dateStr(now());
+    const [srcRows, shList] = await Promise.all([
+      q("select r.* from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date between ? and ? and r.status = 'duyet'", bid, from, addDays(from, 6)),
+      q('select * from nv_shifts where branch_id = ?', bid),
+    ]);
+    if (!srcRows.length) return { copied: 0, skipped: 0 };
+    const shMap = new Map(shList.map(s => [s.id, s]));
+    const uids = [...new Set(srcRows.map(r => r.user_id))];
+    const toEnd = addDays(to, 6);
+    const otherRows = await q("select r.user_id, r.date, sh.branch_id, sh.start, sh.\"end\", sh.name, b.name bname from nv_roster r join nv_shifts sh on sh.id = r.shift_id join nv_branches b on b.id = sh.branch_id where r.user_id = any(?::int[]) and r.date between ? and ? and r.status = 'duyet' and sh.branch_id <> ?", uids, to, toEnd, bid);
+    const otherByUD = new Map();
+    for (const o of otherRows) { const k = `${o.user_id}:${o.date}`; (otherByUD.get(k) || otherByUD.set(k, []).get(k)).push(o); }
+    const insU = [], insD = [], insS = []; let skipped = 0;
+    for (const r of srcRows) {
+      const d = addDays(r.date, delta), sh = shMap.get(r.shift_id);
+      if (d < td || !sh) { skipped++; continue; }
+      const sSpan = shiftSpan(d, sh), others = otherByUD.get(`${r.user_id}:${d}`) || [];
+      if (others.some(o => { const oSpan = shiftSpan(d, o); return sSpan.start < oSpan.end && oSpan.start < sSpan.end; })) { skipped++; continue; }
+      insU.push(r.user_id); insD.push(d); insS.push(r.shift_id);
+    }
+    let n = 0;
+    if (insU.length) {
+      n = Number((await run("insert into nv_roster (user_id, date, shift_id, status) select u.uid, u.d, u.sid, 'duyet' from unnest(?::int[], ?::text[], ?::int[]) as u(uid, d, sid) on conflict do nothing", insU, insD, insS)).changes);
+    }
     return { copied: n, skipped };
   });
 
@@ -465,14 +583,21 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   R('POST', '/api/avail', async ({ user, body }) => {
     const week = weekParam(body.week);
-    if (!await availOpen(user.id, week)) throw bad(week === nextWeek() && dateStr(now()) < addDays(week, -3) ? `Đăng ký ca mở vào thứ 6 (${addDays(week, -3).slice(8)}/${addDays(week, -3).slice(5, 7)}) hằng tuần.` : 'Đã hết hạn đăng ký ca tuần này. Hãy nhờ quản lý mở lại.');
-    const mine = (await staffBranches(user.id)).map(b => b.id), shifts = new Set((await q('select id, branch_id from nv_shifts where active = 1')).filter(s => mine.includes(s.branch_id)).map(s => s.id)), valid = new Set(Array.from({ length: 7 }, (_, i) => addDays(week, i)));
+    const [open, brs, allShifts] = await Promise.all([
+      availOpen(user.id, week),
+      staffBranches(user.id),
+      q('select id, branch_id from nv_shifts where active = 1'),
+    ]);
+    if (!open) throw bad(week === nextWeek() && dateStr(now()) < addDays(week, -3) ? `Đăng ký ca mở vào thứ 6 (${addDays(week, -3).slice(8)}/${addDays(week, -3).slice(5, 7)}) hằng tuần.` : 'Đã hết hạn đăng ký ca tuần này. Hãy nhờ quản lý mở lại.');
+    const mine = new Set(brs.map(b => b.id)), shifts = new Set(allShifts.filter(s => mine.has(s.branch_id)).map(s => s.id)), valid = new Set(Array.from({ length: 7 }, (_, i) => addDays(week, i)));
     const items = (Array.isArray(body.items) ? body.items : []).map(i => ({ date: date(i.date), shift_id: int(i.shift_id, 'ca', { min: 1 }) })).filter(i => valid.has(i.date) && shifts.has(i.shift_id));
-    await tx(async () => {
-      await run('delete from nv_avail where user_id = ? and date between ? and ?', user.id, week, addDays(week, 6));
-      for (const i of items) await run('insert into nv_avail values (?, ?, ?) on conflict do nothing', user.id, i.date, i.shift_id);
-      await run('insert into nv_avail_week values (?, ?, ?, ?) on conflict (user_id, week) do update set submitted_at = excluded.submitted_at, note = excluded.note', user.id, week, now().toISOString(), str(body.note, 'ghi chú', { max: 200, req: false }));
-    });
+    const note = str(body.note, 'ghi chú', { max: 200, req: false }), end = addDays(week, 6), ts = now().toISOString();
+    // 1 câu Writable CTE nguyên tử duy nhất (1 RTT, giữ lock < 5ms thay vì 32 câu tuần tự).
+    await run(`with del as (delete from nv_avail where user_id = ? and date between ? and ?),
+      ins as (insert into nv_avail (user_id, date, shift_id) select ?, u.d, u.s from unnest(?::text[], ?::int[]) as u(d, s) on conflict do nothing)
+      insert into nv_avail_week (user_id, week, submitted_at, note) values (?, ?, ?, ?)
+      on conflict (user_id, week) do update set submitted_at = excluded.submitted_at, note = excluded.note`,
+      user.id, week, end, user.id, items.map(i => i.date), items.map(i => i.shift_id), user.id, week, ts, note);
     return { ok: true, count: items.length };
   });
   R('GET', '/api/avail/all', async c => {
@@ -537,8 +662,20 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
       bank_name: profile ? u.bank_name : '', bank_acc: profile ? u.bank_acc : '', bank_holder: profile ? u.bank_holder : '',
       branches: all ? (await staffBranches(u.id)).map(b => ({ id: b.id, name: b.name, is_main: !!b.is_main })) : [] };
   };
-  R('GET', '/api/users', async c => { const lead = !can(c.user, 'xepca'); need(c.user, lead ? 'xemnv' : 'xepca'); const bid = await B(c);
-    return await amap(await membersOf(bid), async u => { const row = await userRow(u, !c.user.branch_id); return lead ? { ...row, pay_type: '', rate: 0, profile: false, bank_name: '', bank_acc: '', bank_holder: '', branches: [] } : row; }); });
+  R('GET', '/api/users', async c => {
+    const lead = !can(c.user, 'xepca'); need(c.user, lead ? 'xemnv' : 'xepca'); const bid = await B(c), all = !c.user.branch_id && !lead;
+    const mems = await membersOf(bid);
+    const brMap = new Map();
+    if (all && mems.length) {
+      const allB = await q('select m.user_id, b.id, b.name, m.is_main from nv_members m join nv_branches b on b.id = m.branch_id where m.user_id = any(?::int[]) and b.active = 1 order by m.is_main desc, b.id', mems.map(u => u.id));
+      for (const b of allB) (brMap.get(b.user_id) || brMap.set(b.user_id, []).get(b.user_id)).push({ id: b.id, name: b.name, is_main: !!b.is_main });
+    }
+    return mems.map(u => {
+      if (lead) return { id: u.id, username: u.username, name: u.name, phone: u.phone, active: u.active, position_id: u.position_id, pay_type: '', rate: 0, is_main: !!u.is_main, profile: false, bank_name: '', bank_acc: '', bank_holder: '', branches: [] };
+      const profile = !!u.is_main || all;
+      return { id: u.id, username: u.username, name: u.name, phone: u.phone, active: u.active, position_id: u.position_id, pay_type: u.pay_type, rate: u.rate, is_main: !!u.is_main, profile, bank_name: profile ? u.bank_name : '', bank_acc: profile ? u.bank_acc : '', bank_holder: profile ? u.bank_holder : '', branches: all ? (brMap.get(u.id) || []) : [] };
+    });
+  });
   R('POST', '/api/users', async c => {
     need(c.user, 'nhanvien'); const bid = await B(c), { body, user } = c, all = !user.branch_id;
     const pay = oneOf(body.pay_type, ['ca', 'gio', 'thang'], 'kiểu trả lương'), rate = int(body.rate ?? 0, 'mức lương'), pos = int(body.position_id, 'chức vụ', { min: 1 });
@@ -560,8 +697,9 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     const pw = String(body.password ?? ''); if (pw.length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự');
     if (p.bank[1] && !/^\d{4,25}$/.test(p.bank[1])) throw bad('Số tài khoản chỉ gồm chữ số');
     await checkLoginIds(username, p.phone);
+    const pwHash = await hashPw(pw);
     return await tx(async () => {
-      const id = Number((await run("insert into nv_users (username, name, phone, role, pass, created_at, bank_name, bank_acc, bank_holder) values (?,?,?,'nhanvien',?,?,?,?,?)", username, p.name, p.phone, await hashPw(pw), now().toISOString(), ...p.bank)).lastInsertRowid);
+      const id = Number((await run("insert into nv_users (username, name, phone, role, pass, created_at, bank_name, bank_acc, bank_holder) values (?,?,?,'nhanvien',?,?,?,?,?)", username, p.name, p.phone, pwHash, now().toISOString(), ...p.bank)).lastInsertRowid);
       await run('insert into nv_members (user_id, branch_id, position_id, pay_type, rate, is_main) values (?,?,?,?,?,1)', id, bid, pos, pay, rate);
       return { id };
     });
@@ -590,12 +728,15 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
 
   // bảng công
   R('GET', '/api/bangcong', async c => {
-    need(c.user, 'bangcong'); const bid = await B(c), mo = month(c.query.month);
-    return {
-      users: await amap(await membersOf(bid, mo), async u => ({ id: u.id, name: u.name, position: await posName(u.position_id), pay_type: u.pay_type })),
-      checkins: await q(`select c.*, sh.name shift_name, sh.start shift_start, sh."end" shift_end from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.branch_id = ? and c.date like ? order by c.date, c.in_at`, bid, mo + '%'),
-      locked: await isLocked(bid, mo),
-    };
+    need(c.user, 'bangcong'); await autoLock(); const bid = await B(c), mo = month(c.query.month);
+    const [mems, checkins, locked, pos] = await Promise.all([
+      membersOf(bid, mo),
+      q(`select c.*, sh.name shift_name, sh.start shift_start, sh."end" shift_end from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.branch_id = ? and c.date between ? and ? order by c.date, c.in_at`, bid, mo + '-01', mo + '-31'),
+      isLocked(bid, mo),
+      q('select id, name from nv_positions where branch_id = ?', bid),
+    ]);
+    const posMap = new Map(pos.map(p => [p.id, p.name]));
+    return { users: mems.map(u => ({ id: u.id, name: u.name, position: posMap.get(u.position_id) || '', pay_type: u.pay_type })), checkins, locked };
   });
   const writeCheckin = async (body, bid) => {
     const uid = int(body.user_id, 'nhân viên', { min: 1 }), d = date(body.date), sid = body.shift_id ? int(body.shift_id, 'ca', { min: 1 }) : null;
@@ -623,12 +764,15 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
 
   // lương, phiếu lương
   R('GET', '/api/luong', async c => {
-    need(c.user, 'luong'); const bid = await B(c), mo = month(c.query.month);
-    const list = await amap(await membersOf(bid, mo), async u => { const full = !!u.is_main, s = await slip(u, mo, { bid, full }); return { user_id: u.id, name: u.name, position: await posName(u.position_id), is_main: full, sec: s.sections.find(x => x.branch_id === bid) || null, slip: s }; });
+    need(c.user, 'luong'); await autoLock(); const bid = await B(c), mo = month(c.query.month);
+    const [mems, locked, pos] = await Promise.all([membersOf(bid, mo), isLocked(bid, mo), q('select id, name from nv_positions where branch_id = ?', bid)]);
+    const posMap = new Map(pos.map(p => [p.id, p.name]));
+    const slips = await batchSlips(mems, mo, { bid, fullFn: u => !!u.is_main });
+    const list = mems.map(u => { const full = !!u.is_main, s = slips.get(u.id); return { user_id: u.id, name: u.name, position: posMap.get(u.position_id) || '', is_main: full, sec: s.sections.find(x => x.branch_id === bid) || null, slip: s }; });
     const mains = list.filter(p => p.is_main), td = dateStr(now()), sent = mains.filter(p => p.slip.sent_at).length;
-    return { locked: await isLocked(bid, mo), list, confirm: { total: mains.length, sent, deadline: deadlineDate(mo), release: releaseDate(mo), overdue: sent < mains.length && td > deadlineDate(mo) } };
+    return { locked, list, confirm: { total: mains.length, sent, deadline: deadlineDate(mo), release: releaseDate(mo), overdue: sent < mains.length && td > deadlineDate(mo) } };
   });
-  R('GET', '/api/luong/me', async ({ user, query }) => await slip(user, month(query.month)));
+  R('GET', '/api/luong/me', async ({ user, query }) => { await autoLock(); return await slip(user, month(query.month)); });
   R('POST', '/api/luong/adjust', async c => {
     need(c.user, 'luong'); const bid = await B(c), mo = month(c.body.month), uid = int(c.body.user_id, 'nhân viên', { min: 1 }); await needMember(uid, bid); await assertOpen(bid, mo);
     return { id: Number((await run('insert into nv_adjustments (user_id, branch_id, month, kind, amount, note) values (?,?,?,?,?,?)', uid, bid, mo, oneOf(c.body.kind, ['thuong', 'phucap', 'tru'], 'loại'), int(c.body.amount, 'số tiền', { min: 1 }), str(c.body.note, 'ghi chú', { max: 100, req: false }))).lastInsertRowid) };
@@ -656,13 +800,26 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   R('POST', '/api/luong/send', async c => {
     need(c.user, 'luong'); const bid = await B(c), mo = month(c.body.month); if (!await isLocked(bid, mo)) throw bad('Hãy chốt tháng này trước khi gửi phiếu lương');
-    const only = c.body.user_id ? int(c.body.user_id, 'nhân viên', { min: 1 }) : null; let sent = 0, skipped = 0;
-    for (const u of await membersOf(bid, mo)) {
-      if (!u.is_main || (only && u.id !== only)) continue;
-      if (!(await slip(u, mo)).locked) { skipped++; continue; } // còn chi nhánh khác chưa chốt
-      await run('insert into nv_payslip_sent values (?, ?, ?) on conflict (user_id, month) do update set sent_at = excluded.sent_at', u.id, mo, now().toISOString()); sent++;
+    const only = c.body.user_id ? int(c.body.user_id, 'nhân viên', { min: 1 }) : null;
+    const targets = (await membersOf(bid, mo)).filter(u => u.is_main && (!only || u.id === only));
+    if (!targets.length) return { sent: 0, skipped: 0 };
+    const uids = targets.map(u => u.id);
+    const [mems, snaps] = await Promise.all([
+      q('select user_id, branch_id from nv_members where user_id = any(?::int[])', uids),
+      q('select user_id, branch_id from nv_payslips where user_id = any(?::int[]) and month = ?', uids, mo),
+    ]);
+    const snapSet = new Set(snaps.map(s => `${s.user_id}:${s.branch_id}`));
+    const ready = [], ts = now().toISOString();
+    let skipped = 0;
+    for (const u of targets) {
+      const bIds = [...new Set([...mems.filter(m => m.user_id === u.id).map(m => m.branch_id), ...snaps.filter(s => s.user_id === u.id).map(s => s.branch_id)])];
+      if (bIds.length > 0 && bIds.every(b => snapSet.has(`${u.id}:${b}`))) ready.push(u.id);
+      else skipped++;
     }
-    return { sent, skipped };
+    if (ready.length) {
+      await run('insert into nv_payslip_sent (user_id, month, sent_at) select u.uid, ?, ? from unnest(?::int[]) as u(uid) on conflict (user_id, month) do update set sent_at = excluded.sent_at', mo, ts, ready);
+    }
+    return { sent: ready.length, skipped };
   });
   R('GET', '/api/luong/qr', async c => {
     need(c.user, 'luong'); const s = await S(await B(c));
@@ -671,9 +828,6 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   // góp ý cho Tổng: nhân viên gửi, chỉ admin quản lý chuỗi (không gắn chi nhánh nào) mới xem
   const chainOnly = u => { if (u.role !== 'admin' || u.branch_id) throw bad('Bạn không có quyền xem góp ý', 403); };
-  // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
-  R('GET', '/api/feedback/mine', async ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
-    return (await q('select f.id, f.content, f.created_at, f.status != \'moi\' as read, b.name branch_name from nv_feedback f join nv_branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc', user.id)).map(r => ({ ...r, read: !!r.read })); });
   // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
   R('GET', '/api/feedback/mine', async ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
     return (await q("select f.id, f.content, f.created_at, f.status <> 'moi' as read, b.name branch_name from nv_feedback f join nv_branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc", user.id)).map(r => ({ ...r, read: !!r.read })); });
@@ -689,8 +843,13 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     await run('update nv_feedback set status = ? where id = ?', oneOf(body.status, ['moi', 'daxem', 'daxuly'], 'trạng thái'), int(params.id, 'góp ý', { min: 1 })); return { ok: true }; });
 
   // nhân viên xem phiếu lương quản lý đã gửi
-  R('GET', '/api/payslips', async ({ user }) => await amap((await q('select month, sent_at from nv_payslip_sent where user_id = ? order by month desc', user.id)).filter(r => released(r.month)), async r => { const p = await slip(user, r.month); return { month: r.month, sent_at: r.sent_at, total: p.total, advance: p.advance, paid: p.paid, due: p.due }; }));
+  R('GET', '/api/payslips', async ({ user }) => {
+    await autoLock();
+    const sent = (await q('select month, sent_at from nv_payslip_sent where user_id = ? order by month desc', user.id)).filter(r => released(r.month));
+    return await Promise.all(sent.map(async r => { const p = await slip(user, r.month); return { month: r.month, sent_at: r.sent_at, total: p.total, advance: p.advance, paid: p.paid, due: p.due }; }));
+  });
   R('GET', '/api/payslips/:month', async ({ user, params }) => {
+    await autoLock();
     const mo = month(params.month); if (!await q1('select 1 from nv_payslip_sent where user_id = ? and month = ?', user.id, mo)) throw bad('Phiếu lương này chưa được gửi', 404);
     if (!released(mo)) throw bad('Phiếu lương sẽ hiện từ ngày 4 hàng tháng', 404);
     return await slip(user, mo);
@@ -698,19 +857,31 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
 
   // tổng quan chi nhánh
   R('GET', '/api/dashboard', async c => {
-    need(c.user, 'dashboard'); const bid = await B(c), { query } = c;
-    const days = oneOf(String(query.days || 7), ['7', '30', '90'], 'khoảng ngày') * 1, t = now(), today = dateStr(t), mo = today.slice(0, 7);
-    const working = await q(`select c.id, c.user_id, c.shift_id, c.in_at, c.late_min, c.suspect, u.name, sh.name shift_name from nv_checkins c join nv_users u on u.id = c.user_id left join nv_shifts sh on sh.id = c.shift_id where c.out_at is null and c.forgot = 0 and c.branch_id = ? order by c.in_at`, bid);
-    const from = addDays(today, -(days - 1)), rows = await q('select date, in_at, out_at, late_min, user_id from nv_checkins where branch_id = ? and date between ? and ? and out_at is not null', bid, from, today);
+    need(c.user, 'dashboard'); await autoLock(); const bid = await B(c), { query } = c;
+    const days = oneOf(String(query.days || 7), ['7', '30', '90'], 'khoảng ngày') * 1, t = now(), today = dateStr(t), mo = today.slice(0, 7), from = addDays(today, -(days - 1)), nw = nextWeek();
+    const [working, rows, monthRows, allStaff, rosteredRow, checkedRow, lateRow, pend] = await Promise.all([
+      q(`select c.id, c.user_id, c.shift_id, c.in_at, c.late_min, c.suspect, u.name, sh.name shift_name from nv_checkins c join nv_users u on u.id = c.user_id left join nv_shifts sh on sh.id = c.shift_id where c.out_at is null and c.forgot = 0 and c.branch_id = ? order by c.in_at`, bid),
+      q('select date, in_at, out_at, late_min, user_id from nv_checkins where branch_id = ? and date between ? and ? and out_at is not null', bid, from, today),
+      q('select c.*, u.name from nv_checkins c join nv_users u on u.id = c.user_id where c.branch_id = ? and c.date between ? and ? and c.out_at is not null', bid, mo + '-01', mo + '-31'),
+      membersOf(bid),
+      q1("select count(distinct r.user_id) n from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, today),
+      q1('select count(distinct user_id) n from nv_checkins where branch_id = ? and date = ?', bid, today),
+      q1('select count(*) n from nv_checkins where branch_id = ? and date = ? and late_min > 0', bid, today),
+      pendingCount(bid),
+    ]);
     const perDay = []; for (let i = 0; i < days; i++) { const d = addDays(from, i), r = rows.filter(x => x.date === d); perDay.push({ date: d, hours: Math.round(r.reduce((x, k) => x + (new Date(k.out_at) - new Date(k.in_at)) / 3600e3, 0) * 10) / 10, people: new Set(r.map(k => k.user_id)).size }); }
-    const monthRows = await q('select c.*, u.name from nv_checkins c join nv_users u on u.id = c.user_id where c.branch_id = ? and c.date like ? and c.out_at is not null', bid, mo + '%');
     const top = {}; for (const k of monthRows) top[k.name] = (top[k.name] || 0) + (new Date(k.out_at) - new Date(k.in_at)) / 3600e3;
-    const staff = (await membersOf(bid)).filter(u => u.active), nw = nextWeek(), ids = staff.map(u => u.id).join(',') || '0';
+    const staff = allStaff.filter(u => u.active), ids = staff.map(u => u.id).join(',') || '0';
+    const [availRow, slips] = await Promise.all([
+      q1(`select count(*) n from nv_avail_week where week = ? and user_id in (${ids})`, nw),
+      can(c.user, 'luong') ? batchSlips(staff, mo, { bid, fullFn: () => false }) : Promise.resolve(null),
+    ]);
+    const cost = slips ? staff.reduce((x, u) => x + (slips.get(u.id)?.sections.find(s => s.branch_id === bid)?.subtotal || 0), 0) : null;
     return {
-      staff: staff.length, working, rostered_today: (await q1("select count(distinct r.user_id) n from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, today)).n,
-      checked_today: (await q1('select count(distinct user_id) n from nv_checkins where branch_id = ? and date = ?', bid, today)).n, late_today: (await q1('select count(*) n from nv_checkins where branch_id = ? and date = ? and late_min > 0', bid, today)).n,
-      pending: await pendingCount(bid), cost: can(c.user, 'luong') ? (await amap(staff, async u => await sectionOf(u, bid, mo))).reduce((x, s) => x + (s?.subtotal || 0), 0) : null, month: mo,
-      avail: { week: nw, submitted: (await q1(`select count(*) n from nv_avail_week where week = ? and user_id in (${ids})`, nw)).n, total: staff.length },
+      staff: staff.length, working, rostered_today: rosteredRow.n,
+      checked_today: checkedRow.n, late_today: lateRow.n,
+      pending: pend, cost, month: mo,
+      avail: { week: nw, submitted: availRow.n, total: staff.length },
       per_day: perDay, on_time: { on: monthRows.filter(k => !k.late_min).length, late: monthRows.filter(k => k.late_min).length },
       top: Object.entries(top).map(([name, hours]) => ({ name, hours: Math.round(hours * 10) / 10 })).sort((a, b) => b.hours - a.hours).slice(0, 6),
     };
@@ -734,7 +905,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   R('GET', '/api/qr.svg', ({ query }, res) => {
     res.setHeader('Content-Type', 'image/svg+xml'); res.setHeader('Cache-Control', 'private, max-age=3600');
-    return { raw: bwipjs.toSVG({ bcid: 'qrcode', text: str(query.text, 'nội dung', { max: 600 }), eclevel: 'M', scale: 4, padding: 2 }) };
+    return { raw: renderSVG(str(query.text, 'nội dung', { max: 600 }), { ecc: 'M', border: 2, pixelSize: 4 }) };
   });
 
   // ---------- đánh giá nhân sự hằng ngày (theo bảng đánh giá của quán: 7 tiêu chí có tỷ trọng, thang 0/25/50/75/100) ----------
@@ -774,18 +945,38 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     return { criteria: await criteriaOf(bid), rows: await amap(mem.filter(u => lead ? allow.has(u.id) : (worked.has(u.id) || ev.has(u.id))), row), others: lead ? [] : await amap(mem.filter(u => u.active && !worked.has(u.id) && !ev.has(u.id)), async u => ({ user_id: u.id, name: u.name, position: await posName(u.position_id) })) };
   });
   R('POST', '/api/eval/save', async c => {
-    const bid = await scope(c, 'danhgia'), d = date(c.body.date), items = Array.isArray(c.body.items) ? c.body.items : [], crit = await criteriaOf(bid);
+    const bid = await scope(c, 'danhgia'), d = date(c.body.date), items = Array.isArray(c.body.items) ? c.body.items : [];
     if (d > dateStr(now())) throw bad('Chưa chấm được cho ngày chưa tới');
+    const isLead = isLeaderAdmin(c.user);
+    const [crit, mems, posList, allow] = await Promise.all([
+      criteriaOf(bid),
+      q('select user_id, position_id from nv_members where branch_id = ?', bid),
+      q('select id, name from nv_positions where branch_id = ?', bid),
+      isLead ? leaderSet(c, bid, d) : Promise.resolve(null),
+    ]);
     if (!crit.length || crit.reduce((x, k) => x + k.weight, 0) !== 100) throw bad('Tiêu chí đánh giá của chi nhánh chưa đủ 100%. Hãy chỉnh trong Cài đặt.');
-    let saved = 0;
-    await tx(async () => { for (const it of items) {
-      const uid = int(it.user_id, 'nhân viên', { min: 1 }), m = await needMember(uid, bid);
-      if (isLeaderAdmin(c.user) && !((await leaderSet(c, bid, d))).has(uid)) throw bad('Leader chỉ chấm điểm người có ca trong ngày này hoặc chính mình', 403);
-      if (it.remove) { await run('delete from nv_evals where user_id = ? and branch_id = ? and date = ?', uid, bid, d); continue; }
+    const memMap = new Map(mems.map(m => [m.user_id, m]));
+    const posMap = new Map(posList.map(p => [p.id, p.name]));
+    const delIds = [], upU = [], upPos = [], upSc = [], upTot = [];
+    for (const it of items) {
+      const uid = int(it.user_id, 'nhân viên', { min: 1 }), m = memMap.get(uid);
+      if (!m) throw bad('Nhân viên không thuộc chi nhánh này', 404);
+      if (isLead && !allow.has(uid)) throw bad('Leader chỉ chấm điểm người có ca trong ngày này hoặc chính mình', 403);
+      if (it.remove) { delIds.push(uid); continue; }
       const sc = crit.map(k => { const v = Number(it.scores?.[k.id]); if (!SCORES.includes(v)) throw bad(`Điểm "${k.name}" phải là 0, 25, 50, 75 hoặc 100`); return { id: k.id, name: k.name, weight: k.weight, score: v }; });
-      await run('insert into nv_evals (user_id, branch_id, date, position, scores, total, created_by, created_at) values (?,?,?,?,?,?,?,?) on conflict (user_id, branch_id, date) do update set position = excluded.position, scores = excluded.scores, total = excluded.total, created_by = excluded.created_by, created_at = excluded.created_at', uid, bid, d, str(it.position, 'vị trí', { max: 40, req: false }) || await posName(m.position_id), JSON.stringify(sc), evalTotal(sc), c.user.id, now().toISOString()); saved++;
-    } });
-    return { saved };
+      upU.push(uid); upPos.push(str(it.position, 'vị trí', { max: 40, req: false }) || posMap.get(m.position_id) || ''); upSc.push(JSON.stringify(sc)); upTot.push(evalTotal(sc));
+    }
+    const ts = now().toISOString();
+    await tx(async () => {
+      if (delIds.length) await run('delete from nv_evals where branch_id = ? and date = ? and user_id = any(?::int[])', bid, d, delIds);
+      if (upU.length) {
+        await run(`insert into nv_evals (user_id, branch_id, date, position, scores, total, created_by, created_at)
+          select u.uid, ?, ?, u.pos, u.sc, u.tot, ?, ? from unnest(?::int[], ?::text[], ?::text[], ?::double precision[]) as u(uid, pos, sc, tot)
+          on conflict (user_id, branch_id, date) do update set position = excluded.position, scores = excluded.scores, total = excluded.total, created_by = excluded.created_by, created_at = excluded.created_at`,
+          bid, d, c.user.id, ts, upU, upPos, upSc, upTot);
+      }
+    });
+    return { saved: upU.length };
   });
   R('GET', '/api/eval/summary', async c => {
     const bid = await scope(c, 'danhgia'), from = date(c.query.from, 'từ ngày'), to = date(c.query.to, 'đến ngày');
@@ -800,19 +991,39 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   // Nhập đánh giá cũ (từ file Excel của quán): ghép theo tên nhân viên, không tự đoán; tên chưa khớp được báo lại.
   R('POST', '/api/eval/import', async c => {
-    notLeader(c.user); need(c.user, 'danhgia'); const bid = await B(c), rows = Array.isArray(c.body.rows) ? c.body.rows : [], crit = await criteriaOf(bid);
+    notLeader(c.user); need(c.user, 'danhgia'); const bid = await B(c), rows = Array.isArray(c.body.rows) ? c.body.rows : [];
     if (rows.length > 500) throw bad('Mỗi lần nhập tối đa 500 dòng');
+    const [crit, mems, posList] = await Promise.all([criteriaOf(bid), membersOf(bid), q('select id, name from nv_positions where branch_id = ?', bid)]);
     if (!crit.length || crit.reduce((x, k) => x + k.weight, 0) !== 100) throw bad('Tiêu chí đánh giá của chi nhánh chưa đủ 100%. Hãy chỉnh trong Cài đặt.');
-    const byName = new Map(); for (const u of await membersOf(bid)) (byName.get(norm(u.name)) || byName.set(norm(u.name), []).get(norm(u.name))).push(u);
-    const unmatched = new Set(), ambiguous = new Set(); let imported = 0, updated = 0, invalid = 0; const today = dateStr(now());
-    await tx(async () => { for (const r of rows) {
+    const posMap = new Map(posList.map(p => [p.id, p.name]));
+    const byName = new Map(); for (const u of mems) (byName.get(norm(u.name)) || byName.set(norm(u.name), []).get(norm(u.name))).push(u);
+    const unmatched = new Set(), ambiguous = new Set(); let invalid = 0; const today = dateStr(now());
+    const parsed = [];
+    for (const r of rows) {
       const u = byName.get(norm(r.name)); if (!u) { unmatched.add(String(r.name ?? '').trim()); continue; } if (u.length > 1) { ambiguous.add(u[0].name); continue; }
       const d = String(r.date ?? ''), s = Array.isArray(r.scores) ? r.scores.map(Number) : [];
       if (!DATE.test(d) || d > today || s.length !== crit.length || s.some(v => !SCORES.includes(v))) { invalid++; continue; }
-      const sc = crit.map((k, i) => ({ id: k.id, name: k.name, weight: k.weight, score: s[i] })), had = await q1('select 1 from nv_evals where user_id = ? and branch_id = ? and date = ?', u[0].id, bid, d);
-      await run('insert into nv_evals (user_id, branch_id, date, position, scores, total, created_by, created_at) values (?,?,?,?,?,?,?,?) on conflict (user_id, branch_id, date) do update set position = excluded.position, scores = excluded.scores, total = excluded.total, created_by = excluded.created_by, created_at = excluded.created_at', u[0].id, bid, d, String(r.position ?? '').trim().slice(0, 40) || await posName(u[0].position_id), JSON.stringify(sc), evalTotal(sc), c.user.id, now().toISOString());
-      had ? updated++ : imported++;
-    } });
+      const sc = crit.map((k, i) => ({ id: k.id, name: k.name, weight: k.weight, score: s[i] }));
+      parsed.push({ uid: u[0].id, date: d, pos: String(r.position ?? '').trim().slice(0, 40) || posMap.get(u[0].position_id) || '', sc: JSON.stringify(sc), tot: evalTotal(sc) });
+    }
+    let imported = 0, updated = 0;
+    if (parsed.length) {
+      const dates = [...new Set(parsed.map(p => p.date))];
+      const existing = await q('select user_id, date from nv_evals where branch_id = ? and date = any(?::text[])', bid, dates);
+      const exSet = new Set(existing.map(e => `${e.user_id}:${e.date}`));
+      // Gom trùng key trong cùng batch (dòng sau ghi đè dòng trước, tránh PG error 21000).
+      const dedup = new Map();
+      for (const p of parsed) {
+        const k = `${p.uid}:${p.date}`;
+        if (exSet.has(k)) updated++; else { imported++; exSet.add(k); }
+        dedup.set(k, p);
+      }
+      const list = [...dedup.values()], ts = now().toISOString();
+      await run(`insert into nv_evals (user_id, branch_id, date, position, scores, total, created_by, created_at)
+        select u.uid, ?, u.d, u.pos, u.sc, u.tot, ?, ? from unnest(?::int[], ?::text[], ?::text[], ?::text[], ?::double precision[]) as u(uid, d, pos, sc, tot)
+        on conflict (user_id, branch_id, date) do update set position = excluded.position, scores = excluded.scores, total = excluded.total, created_by = excluded.created_by, created_at = excluded.created_at`,
+        bid, c.user.id, ts, list.map(x => x.uid), list.map(x => x.date), list.map(x => x.pos), list.map(x => x.sc), list.map(x => x.tot));
+    }
     return { imported, updated, invalid, unmatched: [...unmatched], ambiguous: [...ambiguous] };
   });
   // nhân viên xem đánh giá của chính mình (mọi chi nhánh mình làm), không thấy người khác
@@ -869,11 +1080,30 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   R('POST', '/api/cfb-admin/import', async c => { need(c.user, 'feedback'); const bid = await B(c), rows = Array.isArray(c.body.rows) ? c.body.rows : [], today = dateStr(now());
     if (rows.length > 500) throw bad('Mỗi lần nhập tối đa 500 dòng');
     let imported = 0, duplicate = 0, invalid = 0;
-    await tx(async () => { for (const r of rows) {
-      let f; try { f = cfbIn(r); } catch { invalid++; continue; } if (f.date > today) { invalid++; continue; }
-      if (await q1('select 1 from nv_cust_feedback where branch_id = ? and date = ? and content = ?', bid, f.date, f.content)) { duplicate++; continue; }
-      await run('insert into nv_cust_feedback (branch_id, date, kind, category, content, solution, thanked, created_by, created_at) values (?,?,?,?,?,?,?,?,?)', bid, f.date, f.kind, f.category, f.content, f.solution, f.thanked, c.user.id, now().toISOString()); imported++;
-    } });
+    const valid = [];
+    for (const r of rows) {
+      let f; try { f = cfbIn(r); } catch { invalid++; continue; }
+      if (f.date > today) { invalid++; continue; }
+      valid.push(f);
+    }
+    if (valid.length) {
+      const dates = [...new Set(valid.map(f => f.date))];
+      const ex = await q('select date, content from nv_cust_feedback where branch_id = ? and date = any(?::text[])', bid, dates);
+      const seen = new Set(ex.map(e => `${e.date}\0${e.content}`));
+      const toIns = [];
+      for (const f of valid) {
+        const k = `${f.date}\0${f.content}`;
+        if (seen.has(k)) { duplicate++; continue; }
+        seen.add(k); toIns.push(f);
+      }
+      if (toIns.length) {
+        const ts = now().toISOString();
+        await run(`insert into nv_cust_feedback (branch_id, date, kind, category, content, solution, thanked, created_by, created_at)
+          select ?, u.d, u.k, u.cat, u.ct, u.sol, u.th, ?, ? from unnest(?::text[], ?::text[], ?::text[], ?::text[], ?::text[], ?::int[]) as u(d, k, cat, ct, sol, th)`,
+          bid, c.user.id, ts, toIns.map(x => x.date), toIns.map(x => x.kind), toIns.map(x => x.category), toIns.map(x => x.content), toIns.map(x => x.solution), toIns.map(x => x.thanked));
+        imported = toIns.length;
+      }
+    }
     return { imported, duplicate, invalid };
   });
 
@@ -902,10 +1132,15 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   async function sync(body) {
     const branches = (Array.isArray(body.branches) ? body.branches : []).map(b => ({ id: int(b.id, 'chi nhánh', { min: 1 }), name: str(b.name, 'tên chi nhánh', { max: 80 }), address: str(b.address, 'địa chỉ', { max: 200, req: false }), active: b.active !== false }));
     const a = body.account;
+    let pwHash = null;
+    if (a) {
+      const username = str(a.username, 'tên đăng nhập', { max: 30 }).toLowerCase(); if (!USERNAME.test(username)) throw bad('Tên đăng nhập 3 đến 30 ký tự, chỉ gồm chữ không dấu, số, . _ -');
+      if (a.password) { if (String(a.password).length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự'); pwHash = await hashPw(String(a.password)); }
+    }
     await tx(async () => {
       for (const b of branches) await upsertBranch(b);
       if (!a) return;
-      const username = str(a.username, 'tên đăng nhập', { max: 30 }).toLowerCase(); if (!USERNAME.test(username)) throw bad('Tên đăng nhập 3 đến 30 ký tự, chỉ gồm chữ không dấu, số, . _ -');
+      const username = str(a.username, 'tên đăng nhập', { max: 30 }).toLowerCase();
       const bid = a.branch_id ? int(a.branch_id, 'chi nhánh', { min: 1 }) : null; if (bid && !await q1('select 1 from nv_branches where id = ?', bid)) throw bad('Chi nhánh chưa có ở QL Nhân Sự');
       const old = await q1('select * from nv_users where username = ?', username), name = str(a.name, 'họ tên', { max: 80 });
       if (old && old.role !== 'admin') throw bad('Tên đăng nhập này đã là của một nhân viên', 409);
@@ -915,11 +1150,11 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
       if (level && lu) { const st = await q1("select id from nv_users where username = ? and role = 'nhanvien'", lu); if (!st || !await memberOf(st.id, bid)) throw bad('Không tìm thấy nhân viên có tên đăng nhập này ở chi nhánh đã chọn'); link = st.id; }
       if (old) {
         await run('update nv_users set name = ?, branch_id = ?, active = ?, level = ?, link_user = ? where id = ?', name, bid, a.active === false ? 0 : 1, level, link, old.id);
-        if (a.password) { if (String(a.password).length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự'); await run('update nv_users set pass = ? where id = ?', await hashPw(String(a.password)), old.id); }
-        if (a.active === false || a.password) await run('delete from nv_sessions where user_id = ?', old.id);
+        if (pwHash) await run('update nv_users set pass = ? where id = ?', pwHash, old.id);
+        if (a.active === false || pwHash) await run('delete from nv_sessions where user_id = ?', old.id);
       } else {
-        if (String(a.password ?? '').length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự');
-        await run("insert into nv_users (username, name, role, pass, branch_id, created_at, level, link_user) values (?, ?, 'admin', ?, ?, ?, ?, ?)", username, name, await hashPw(String(a.password)), bid, now().toISOString(), level, link);
+        if (!pwHash) throw bad('Mật khẩu tối thiểu 6 ký tự');
+        await run("insert into nv_users (username, name, role, pass, branch_id, created_at, level, link_user) values (?, ?, 'admin', ?, ?, ?, ?, ?)", username, name, pwHash, bid, now().toISOString(), level, link);
       }
     });
     return { ok: true };
@@ -937,8 +1172,8 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     try { return text ? JSON.parse(text) : {}; } catch { throw bad('Dữ liệu gửi lên không đúng dạng'); }
   };
   const site = fixedSite;
-  async function handle(request, { db, assets }) {
-    return als.run({ db }, async () => {
+  async function handle(request, { db, assets, waitUntil }) {
+    return als.run({ db, request, waitUntil }, async () => {
       const url = new URL(request.url), P = url.pathname, M = request.method, secure = url.protocol === 'https:' ? '; Secure' : '';
       try {
         if (site === 'admin' && P === '/internal/sync' && M === 'POST') { secretOk(request); return json(200, await sync(await readBody(request))); } // chỉ trang KẺNG BBQ TỔNG gọi, bằng khóa bí mật chung
@@ -948,7 +1183,9 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
         }
         if (site === 'admin' && P === '/internal/summary' && M === 'GET') { // Dashboard Tổng đọc số liệu tổng hợp (chỉ đọc)
           secretOk(request);
-          return json(200, await nvSummary(q, { today: dateStr(now()), days: Math.min(Math.max(Number(url.searchParams.get('days')) || 7, 1), 90), branch: Number(url.searchParams.get('branch')) || 0 }));
+          const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 7, 1), 90), branch = Number(url.searchParams.get('branch')) || 0, fresh = url.searchParams.get('fresh') === '1';
+          const out = await edgeCacheJson(request, waitUntil, `nv:sum:${days}:${branch}`, 30, () => nvSummary(q, { today: dateStr(now()), days, branch }), { bypass: fresh });
+          return json(200, out);
         }
         if (site === 'admin' && P === '/sso' && M === 'GET') { // KẺNG BBQ TỔNG: đăng nhập một lần bằng mã 30 giây ký SYNC_SECRET; không có tên tài khoản trong mã thì vào bằng tài khoản quản lý chuỗi
           try {
@@ -960,14 +1197,14 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
           } catch (e) { return new Response(ssoFail(e.status ? e.message : 'Lỗi máy chủ'), { status: e.status || 500, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }); }
         }
         if (!P.startsWith('/api/')) return assets ? assets(request) : new Response('Không tìm thấy', { status: 404 });
-        const route = routes.map(r => r.method === M && { r, m: r.re.exec(P) }).find(x => x && x.m);
+        const exact = exactRoutes.get(M + ' ' + P);
+        const route = exact ? { r: exact, m: { groups: {} } } : paramRoutes.map(r => r.method === M && { r, m: r.re.exec(P) }).find(x => x && x.m);
         if (!route) throw bad('Không tìm thấy', 404);
         let body = {};
         if (M === 'POST') {
           body = await readBody(request);
           const origin = request.headers.get('origin'); if (origin && new URL(origin).host !== url.host) throw bad('Nguồn gửi không hợp lệ', 403); // chặn gửi chéo trang
         }
-        await autoLock();
         const req = { headers: Object.fromEntries(request.headers) }, user = await userFrom(req, site);
         if (!route.r.open && !user) throw bad('Vui lòng đăng nhập', 401);
         const hdr = new Headers(), res = { setHeader: (k, v) => hdr.append(k, v), getHeader: k => hdr.get(k) };

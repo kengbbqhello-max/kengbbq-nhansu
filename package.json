@@ -15,11 +15,11 @@
     "test:cloud": "node --test test/cloud-api.test.js test/cloud-sso.test.js test/cloud-summary.test.js test/cloud-leader.test.js",
     "demo:cloud": "node demo-cloud.mjs"
   },
-  "dependencies": {
-    "bwip-js": "^4.11.4",
-    "postgres": "^4.3.0"
-  },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "uqr": "^0.1.3"
   }
 }
