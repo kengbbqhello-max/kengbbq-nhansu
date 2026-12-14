@@ -115,7 +115,7 @@ export const ctx = { user: null, shop: null, roles: {}, signal: null };
 const currentId = () => (location.hash.replace(/^#\/?/, '').split('?')[0]) || '';
 
 // Bộ nhớ đệm RAM 60s cho /api/positions và /api/pending (giảm gọi trùng khi chuyển tab).
-let posCache = { key: '', at: 0, list: null }, pendCache = { at: 0, n: null };
+let posCache = { key: '', at: 0, list: null }, pendCache = { at: 0, n: null }, pendP = null;
 const posKey = () => `${ctx.user?.id || ''}:${ctx.shop?.bid ?? ctx.shop?.lead_bid ?? ''}:${localStorage.getItem('nv-branch') || ''}`;
 export async function getPositions(force = false) {
   const key = posKey();
@@ -125,7 +125,7 @@ export async function getPositions(force = false) {
   return list;
 }
 export const invalidatePositions = () => { posCache = { key: '', at: 0, list: null }; };
-export const invalidatePending = () => { pendCache = { at: 0, n: null }; };
+export const invalidatePending = () => { pendCache = { at: 0, n: null }; pendP = null; };
 
 /* cfg: { brand, sub, tag, bullets: [[icon, chữ]], join, items: [{id,label,short,icon}], tabOrder, pages: {id: fn(view)}, home, pending: true|false, onReady } */
 export async function bootApp(cfg) {
@@ -133,11 +133,18 @@ export async function bootApp(cfg) {
   const brandHtml = () => `<a class="brand" href="#/"><img src="/logo.png" alt="Logo Kẻng BBQ"><span><b>${esc(cfg.brand)}</b><small>${esc(ctx.shop.name)} · ${esc(cfg.sub)}</small></span></a>`;
   let cachedMe = null;
   try { cachedMe = JSON.parse(sessionStorage.getItem('me:v1') || 'null'); } catch {}
-  const freshP = api('/api/auth/me').then(d => { try { sessionStorage.setItem('me:v1', JSON.stringify(d)); } catch {} return d; });
+  const nvBr = localStorage.getItem('nv-branch');
+  const skipMe = !!(cachedMe?._ssoAt && Date.now() - cachedMe._ssoAt < 5000 && (!cachedMe.shop?.all || !nvBr || Number(nvBr) === cachedMe.shop?.bid));
+  if (cachedMe?._ssoAt) {
+    const { _ssoAt, ...cleanMe } = cachedMe;
+    cachedMe = cleanMe;
+    try { sessionStorage.setItem('me:v1', JSON.stringify(cleanMe)); } catch {}
+  }
+  const freshP = skipMe ? null : api('/api/auth/me').then(d => { try { sessionStorage.setItem('me:v1', JSON.stringify(d)); } catch {} return d; });
   let me = cachedMe;
   if (!me) {
     try { me = await freshP; } catch { return renderAuth(cfg, (await api('/api/auth/hint').catch(() => ({}))).hint); }
-  } else {
+  } else if (freshP) {
     freshP.then(d => { if (d.user?.id !== me.user?.id || d.user?.role !== me.user?.role || d.shop?.bid !== me.shop?.bid || d.shop?.lead_bid !== me.shop?.lead_bid) location.reload(); })
       .catch(e => {
         if (e?.status === 401) { try { sessionStorage.removeItem('me:v1'); } catch {} location.reload(); }
@@ -181,9 +188,10 @@ export async function bootApp(cfg) {
     a.hidden = !n; b.hidden = !n; $('#bellCount').textContent = n; a.innerHTML = `${ic('bell')} <b>${n}</b> việc đang chờ duyệt`;
   };
   const refreshPending = async (force = false) => {
-    if (!cfg.pending || document.hidden) return;
+    if (!cfg.pending || document.hidden || !(ctx.user?.perms || []).includes('duyet')) return;
     if (!force && pendCache.n !== null && Date.now() - pendCache.at < 60_000) return paintPending(pendCache.n);
-    const { n } = await api('/api/pending').catch(() => ({ n: 0 }));
+    if (!pendP) pendP = api('/api/pending').catch(() => ({ n: 0 })).finally(() => { pendP = null; });
+    const { n } = await pendP;
     pendCache = { at: Date.now(), n };
     paintPending(n);
   };

@@ -1,8 +1,9 @@
-// Web KẺNG NV (dành cho nhân viên): 6 mục.
+// Web KẺNG NV (dành cho nhân viên): nạp từng màn hình theo nhu cầu để màn hình đăng nhập nhẹ tối đa.
 import { bootApp } from '/core.js';
-import { trangChu, dangKyCa, lichCa, xinDuyet, danhGia, gopY, booking } from '/pages.js';
-import { feedbackKhach } from '/feedback.js';
-import { danhGia as danhGiaNhanSu } from '/danhgia.js';
+
+let pagesP, fbP, dgP;
+const pg = () => (pagesP ??= import('/pages.js'));
+const load = name => async el => (await pg())[name](el);
 
 bootApp({
   brand: 'KẺNG NV', sub: 'Nhân viên', home: 'trang-chu', pending: false, join: true, maxTabs: 5,
@@ -20,13 +21,20 @@ bootApp({
     { id: 'booking', label: 'Booking khách', short: 'Booking', icon: 'table' },
     { id: 'gop-y', label: 'Gửi góp ý cho Tổng', short: 'Góp ý', icon: 'hand' },
   ],
-  pages: { 'trang-chu': trangChu, 'dang-ky-ca': dangKyCa, 'lich-ca': lichCa, 'xin-duyet': xinDuyet, 'danh-gia': danhGia, 'feedback-khach': feedbackKhach, 'danh-gia-nhan-su': el => danhGiaNhanSu(el), 'booking': booking, 'gop-y': gopY },
+  pages: {
+    'trang-chu': load('trangChu'), 'dang-ky-ca': load('dangKyCa'), 'lich-ca': load('lichCa'),
+    'xin-duyet': load('xinDuyet'), 'danh-gia': load('danhGia'),
+    'feedback-khach': async el => (await (fbP ??= import('/feedback.js'))).feedbackKhach(el),
+    'danh-gia-nhan-su': async el => (await (dgP ??= import('/danhgia.js'))).danhGia(el),
+    'booking': load('booking'), 'gop-y': load('gopY'),
+  },
 });
 
 // Lịch ca và Booking tự cập nhật: mỗi 60 giây và khi mở lại app (quản lý đổi lịch là thấy ngay).
 const refresh = () => {
-  const page = { '#/lich-ca': lichCa, '#/booking': booking }[location.hash], view = document.querySelector('#view');
-  if (page && view && !document.hidden && !document.querySelector('dialog[open]')) page(view).catch(() => {});
+  if (!pagesP) return;
+  const key = { '#/lich-ca': 'lichCa', '#/booking': 'booking' }[location.hash], view = document.querySelector('#view');
+  if (key && view && !document.hidden && !document.querySelector('dialog[open]')) pagesP.then(m => m[key](view)).catch(() => {});
 };
 setInterval(refresh, 60000);
 document.addEventListener('visibilitychange', refresh);

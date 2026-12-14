@@ -1,7 +1,9 @@
-// Web QL NHÂN SỰ (trang quản trị nhân sự của chuỗi Kẻng BBQ).
+// Web QL NHÂN SỰ (trang quản trị nhân sự của chuỗi Kẻng BBQ): nạp trang theo nhu cầu.
 import { bootApp } from '/core.js';
-import { tongQuan, duyet, xepCa, bangCong, bangLuong, nhanVien, danhGia, gopY, ca, caiDat } from '/pages.js';
-import { feedbackKhach } from '/khach.js'; // dùng chung (public-shared)
+
+let pagesP, khachP;
+const pg = () => (pagesP ??= import('/pages.js'));
+const load = name => async el => (await pg())[name](el);
 
 bootApp({
   brand: 'QL NHÂN SỰ', sub: 'Quản lý nhân sự', home: 'tong-quan', pending: true, join: false, branchBar: true,
@@ -22,5 +24,10 @@ bootApp({
     { id: 'ca', label: 'Ca làm', icon: 'tag', perm: 'xemca' },
     { id: 'cai-dat', label: 'Cài đặt', icon: 'gear', perm: 'ca' },
   ],
-  pages: { 'tong-quan': tongQuan, 'duyet': duyet, 'xep-ca': xepCa, 'bang-cong': bangCong, 'bang-luong': bangLuong, 'nhan-vien': nhanVien, 'danh-gia': danhGia, 'feedback-khach': feedbackKhach, 'gop-y': gopY, 'ca': ca, 'cai-dat': caiDat },
+  pages: {
+    'tong-quan': load('tongQuan'), 'duyet': load('duyet'), 'xep-ca': load('xepCa'),
+    'bang-cong': load('bangCong'), 'bang-luong': load('bangLuong'), 'nhan-vien': load('nhanVien'),
+    'danh-gia': load('danhGia'), 'feedback-khach': async el => (await (khachP ??= import('/khach.js'))).feedbackKhach(el),
+    'gop-y': load('gopY'), 'ca': load('ca'), 'cai-dat': load('caiDat'),
+  },
 });

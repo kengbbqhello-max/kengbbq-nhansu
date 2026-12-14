@@ -1240,16 +1240,43 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
         if (site === 'admin' && P === '/internal/summary' && M === 'GET') { // Dashboard Tổng đọc số liệu tổng hợp (chỉ đọc)
           secretOk(request);
           const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 7, 1), 90), branch = Number(url.searchParams.get('branch')) || 0, fresh = url.searchParams.get('fresh') === '1';
-          const out = await edgeCacheJson(request, waitUntil, `nv:sum:${days}:${branch}`, 30, () => nvSummary(q, { today: dateStr(now()), days, branch }), { bypass: fresh });
+          const out = await edgeCacheJson(request, waitUntil, `nv:sum:${days}:${branch}`, 300, () => nvSummary(q, { today: dateStr(now()), days, branch }), { bypass: fresh, swrMs: 30_000 });
           return json(200, out);
         }
         if (site === 'admin' && P === '/sso' && M === 'GET') { // KẺNG BBQ TỔNG: đăng nhập một lần bằng mã 30 giây ký SYNC_SECRET; không có tên tài khoản trong mã thì vào bằng tài khoản quản lý chuỗi
           try {
             const p = await verifySsoWeb(url.searchParams.get('code'), syncSecret, 'nhansu');
-            const u = p.a ? await q1("select * from nv_users where username = ? and role = 'admin' and active = 1 and pending = 0", p.a) : await q1("select * from nv_users where role = 'admin' and active = 1 and pending = 0 and branch_id is null order by (username = 'admin') desc, id limit 1");
+            const token = crypto.randomBytes(24).toString('hex'), createdAt = now().toISOString();
+            const wantsHtml = (request.headers.get('accept') || '').includes('text/html') && typeof assets === 'function';
+            const uSql = p.a
+              ? "with u as (select * from nv_users where username = ? and role = 'admin' and active = 1 and pending = 0 limit 1), ins as (insert into nv_sessions (token, user_id, created_at) select ?, u.id, ? from u returning user_id) select u.* from u join ins on ins.user_id = u.id"
+              : "with u as (select * from nv_users where role = 'admin' and active = 1 and pending = 0 and branch_id is null order by (username = 'admin') desc, id limit 1), ins as (insert into nv_sessions (token, user_id, created_at) select ?, u.id, ? from u returning user_id) select u.* from u join ins on ins.user_id = u.id";
+            const uArgs = p.a ? [p.a, token, createdAt] : [token, createdAt];
+            const [u, assetRes, allBr, allSet] = wantsHtml
+              ? await Promise.all([
+                  q1(uSql, ...uArgs),
+                  Promise.resolve().then(() => assets(new Request(new URL('/', request.url)))).catch(() => null),
+                  q('select id, name from nv_branches where active = 1 order by id'),
+                  q('select branch_id, key, value from nv_settings'),
+                ])
+              : [await q1(uSql, ...uArgs), null, null, null];
             if (!u) throw Object.assign(new Error('Trang này chưa có tài khoản quản lý chuỗi'), { status: 403 });
-            const token = crypto.randomBytes(24).toString('hex'); await run('insert into nv_sessions values (?, ?, ?)', token, u.id, now().toISOString());
-            return new Response(null, { status: 302, headers: { Location: '/', 'Set-Cookie': `sid_admin=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=5184000${secure}`, 'Cache-Control': 'no-store' } });
+            const cookie = `sid_admin=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=5184000${secure}`;
+            if (wantsHtml && assetRes?.ok && (assetRes.headers.get('content-type') || '').includes('text/html')) {
+              const html = await assetRes.text();
+              if (html.includes('</head>')) {
+                const user = { ...u, perms: permsOf(u) };
+                const branches = user.branch_id ? allBr.filter(b => b.id === user.branch_id) : allBr;
+                const cur = branches[0], bid = cur?.id ?? null;
+                const s = { ...BRANCH_SETTINGS };
+                if (bid) for (const r of allSet) if (r.branch_id === bid) s[r.key] = r.value;
+                const mePayload = { user: pub(user), shop: { name: cur?.name || 'Chưa có chi nhánh', bid, branches, all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS, _ssoAt: Date.now() };
+                const safeJson = v => JSON.stringify(v).replace(/[<>&\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+                const boot = `<script>history.replaceState(null,"","/");try{sessionStorage.setItem("me:v1",JSON.stringify(${safeJson(mePayload)}));}catch{}</script>`;
+                return new Response(html.replace('</head>', boot + '</head>'), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': cookie, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+              }
+            }
+            return new Response(null, { status: 302, headers: { Location: '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
           } catch (e) { return new Response(ssoFail(e.status ? e.message : 'Lỗi máy chủ'), { status: e.status || 500, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }); }
         }
         if (!P.startsWith('/api/')) return assets ? assets(request) : new Response('Không tìm thấy', { status: 404 });
