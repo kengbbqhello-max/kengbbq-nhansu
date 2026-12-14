@@ -30,12 +30,12 @@ export const STATUS = { cho: 'Chờ duyệt', duyet: 'Đã duyệt', tu_choi: 'T
 export const statusBadge = s => `<span class="badge ${s === 'duyet' ? 'ok' : s === 'tu_choi' ? 'bad' : 'warn'}">${STATUS[s] || s}</span>`;
 export const PAY = { ca: 'Theo ca', gio: 'Theo giờ', thang: 'Lương tháng' };
 
-export async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body, signal } = {}) {
   const branch = localStorage.getItem('nv-branch'); // quản lý tất cả chi nhánh: chi nhánh đang chọn
-  const res = await fetch(path, { method, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(branch ? { 'X-Branch': branch } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(path, { method, signal, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(branch ? { 'X-Branch': branch } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith('/api/auth/')) { try { sessionStorage.removeItem('me:v1'); } catch {} location.reload(); throw new Error('Vui lòng đăng nhập'); }
-  if (!res.ok) throw new Error(data.error || 'Có lỗi xảy ra');
+  if (res.status === 401 && !path.startsWith('/api/auth/')) { try { sessionStorage.removeItem('me:v1'); } catch {} location.reload(); throw Object.assign(new Error('Vui lòng đăng nhập'), { status: 401 }); }
+  if (!res.ok) throw Object.assign(new Error(data.error || 'Có lỗi xảy ra'), { status: res.status });
   return data;
 }
 export const post = (path, body) => api(path, { method: 'POST', body: body || {} });
@@ -111,8 +111,21 @@ export const payslipHtml = p => `<table class="slip"><tbody>${slipLines(p).map(l
 export const bankLine = p => p.bank_acc ? `${p.bank_name ? p.bank_name + ' · ' : ''}${p.bank_acc}${p.bank_holder ? ' · ' + p.bank_holder : ''}` : '';
 
 // ---------- khung trang ----------
-export const ctx = { user: null, shop: null, roles: {} };
+export const ctx = { user: null, shop: null, roles: {}, signal: null };
 const currentId = () => (location.hash.replace(/^#\/?/, '').split('?')[0]) || '';
+
+// Bộ nhớ đệm RAM 60s cho /api/positions và /api/pending (giảm gọi trùng khi chuyển tab).
+let posCache = { key: '', at: 0, list: null }, pendCache = { at: 0, n: null };
+const posKey = () => `${ctx.user?.id || ''}:${ctx.shop?.bid ?? ctx.shop?.lead_bid ?? ''}:${localStorage.getItem('nv-branch') || ''}`;
+export async function getPositions(force = false) {
+  const key = posKey();
+  if (!force && posCache.list && posCache.key === key && Date.now() - posCache.at < 60_000) return posCache.list;
+  const list = await api('/api/positions');
+  posCache = { key, at: Date.now(), list };
+  return list;
+}
+export const invalidatePositions = () => { posCache = { key: '', at: 0, list: null }; };
+export const invalidatePending = () => { pendCache = { at: 0, n: null }; };
 
 /* cfg: { brand, sub, tag, bullets: [[icon, chữ]], join, items: [{id,label,short,icon}], tabOrder, pages: {id: fn(view)}, home, pending: true|false, onReady } */
 export async function bootApp(cfg) {
@@ -125,8 +138,11 @@ export async function bootApp(cfg) {
   if (!me) {
     try { me = await freshP; } catch { return renderAuth(cfg, (await api('/api/auth/hint').catch(() => ({}))).hint); }
   } else {
-    freshP.then(d => { if (d.user?.id !== me.user?.id || d.user?.role !== me.user?.role || d.shop?.bid !== me.shop?.bid) location.reload(); })
-      .catch(() => { try { sessionStorage.removeItem('me:v1'); } catch {} location.reload(); });
+    freshP.then(d => { if (d.user?.id !== me.user?.id || d.user?.role !== me.user?.role || d.shop?.bid !== me.shop?.bid || d.shop?.lead_bid !== me.shop?.lead_bid) location.reload(); })
+      .catch(e => {
+        if (e?.status === 401) { try { sessionStorage.removeItem('me:v1'); } catch {} location.reload(); }
+        else toast('Mất kết nối tạm thời, đang giữ phiên hiện tại', true);
+      });
   }
   Object.assign(ctx, { user: me.user, shop: me.shop, roles: me.roles });
   items = items.filter(i => (!i.chain || (me.user.role === 'admin' && !me.user.branch_id)) && (!i.lead || me.shop.lead?.length) && (!i.perm || (me.user.perms || []).includes(i.perm))); pageIds = new Set(items.map(i => i.id)); // mục chain: chỉ admin quản lý chuỗi
@@ -134,7 +150,7 @@ export async function bootApp(cfg) {
 
   const link = it => `<a href="#/${it.id}" data-id="${it.id}"><span class="ic">${gi(it.icon)}</span><span class="lbl">${esc(it.short || it.label)}</span></a>`;
   const tabs = [...new Set([...(cfg.tabOrder || []).map(id => items.find(i => i.id === id)).filter(Boolean), ...items])].slice(0, maxTabs); // vai ít quyền: thiếu mục ưu tiên thì lấp bằng mục khác, không để mất mục
-  const meHtml = `<span class="av" aria-hidden="true">${esc(initials(ctx.user.name))}</span><div><b>${esc(ctx.user.name)}</b>${esc(ctx.user.position || (ctx.user.level === 'leader' ? 'Leader' : ctx.roles[ctx.user.role]))}</div>`;
+  const meHtml = `<span class="av" aria-hidden="true">${esc(initials(ctx.user.name))}</span><div><b>${esc(ctx.user.name)}</b><small style="display:block;opacity:.8">${esc(ctx.user.position || (ctx.user.level === 'leader' ? 'Leader' : ctx.roles[ctx.user.role]))}</small></div>`;
   document.body.className = 'has-side';
   document.body.innerHTML = `<aside class="side">${brandHtml()}<nav aria-label="Menu chính">${items.map(link).join('')}</nav>
       ${cfg.pending ? '<a class="alert" id="pendAlert" href="#/duyet" hidden></a>' : ''}
@@ -150,27 +166,45 @@ export async function bootApp(cfg) {
     const t = e.target.closest('[data-pw],[data-logout],[data-more],[data-close]'); if (!t) return;
     if (t.hasAttribute('data-more')) return sheet.showModal();
     if (t.hasAttribute('data-close') && t.closest('.sheet')) return sheet.close();
-    if (t.hasAttribute('data-logout')) { try { sessionStorage.removeItem('me:v1'); } catch {} await post('/api/auth/logout'); location.hash = ''; location.reload(); return; }
+    if (t.hasAttribute('data-logout')) {
+      try { sessionStorage.removeItem('me:v1'); } catch {}
+      Object.keys(localStorage).filter(k => k.startsWith('swr:')).forEach(k => localStorage.removeItem(k));
+      invalidatePending(); invalidatePositions();
+      await post('/api/auth/logout'); location.hash = ''; location.reload(); return;
+    }
     if (t.hasAttribute('data-pw')) { sheet?.open && sheet.close(); changePassword(); }
   });
   sheet?.addEventListener('click', e => { if (e.target.closest('a')) sheet.close(); });
 
-  const refreshPending = async () => {
-    if (!cfg.pending || document.hidden) return;
-    const { n } = await api('/api/pending').catch(() => ({ n: 0 })), a = $('#pendAlert'), b = $('#bell'); if (!a) return;
+  const paintPending = n => {
+    const a = $('#pendAlert'), b = $('#bell'); if (!a) return;
     a.hidden = !n; b.hidden = !n; $('#bellCount').textContent = n; a.innerHTML = `${ic('bell')} <b>${n}</b> việc đang chờ duyệt`;
   };
+  const refreshPending = async (force = false) => {
+    if (!cfg.pending || document.hidden) return;
+    if (!force && pendCache.n !== null && Date.now() - pendCache.at < 60_000) return paintPending(pendCache.n);
+    const { n } = await api('/api/pending').catch(() => ({ n: 0 }));
+    pendCache = { at: Date.now(), n };
+    paintPending(n);
+  };
+  let routeSeq = 0, routeAc = null;
   async function route() {
     let id = currentId();
     if (!pageIds.has(id)) { if (id) return (location.hash = '#/' + cfg.home); id = cfg.home; }
+    const mySeq = ++routeSeq;
+    routeAc?.abort();
+    routeAc = new AbortController();
+    ctx.signal = routeAc.signal;
     $$('[data-id]').forEach(a => a.classList.toggle('on', a.dataset.id === id));
     $('.tabbar [data-more]')?.classList.toggle('on', !$$('.tabbar a').some(a => a.dataset.id === id));
     const view = $('#view'); view.innerHTML = '<p class="muted">Đang tải…</p>';
-    try { await cfg.pages[id](view); } catch (e) { view.innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
-    scrollTo(0, 0); refreshPending();
+    try { await cfg.pages[id](view); }
+    catch (e) { if (e?.name !== 'AbortError' && mySeq === routeSeq) view.innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
+    if (mySeq !== routeSeq) return;
+    scrollTo(0, 0); refreshPending(false);
   }
   addEventListener('hashchange', route);
-  setInterval(refreshPending, 60000);
+  setInterval(() => refreshPending(true), 60000);
   route();
 }
 

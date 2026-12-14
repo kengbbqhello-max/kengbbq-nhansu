@@ -1,6 +1,5 @@
 // QL Nhân Sự: "Feedback khách hàng" (xem, sửa, xuất, nhập từ Google Sheet). Thống kê khách đã chuyển sang QL Khách Hàng.
 import { $, $$, api, post, esc, vnd, num, dmy, dmyFull, today, addDays, addMonth, toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx } from '/core.js';
-import { buildXlsx } from '/xlsx-lite.js';
 
 const sheetOf = (name, cols, rows) => ({ name, columns: cols.map(([label, type]) => ({ label, type })), header: cols.map(c => c[0]), rows });
 const KIND_BADGE = { 'Khen': 'badge ok', 'Chê': 'badge bad', 'Đóng góp': 'badge accent' };
@@ -76,7 +75,6 @@ function fbForm(f, kinds, cats, done) {
 
 async function fbList(box, redraw) {
   const [from, to] = rangeOf(), r = await api(`/api/cfb-admin?from=${from}&to=${to}`);
-  const list = r.list.filter(f => (!fbKind || f.kind === fbKind) && (!fbCat || f.category === fbCat));
   const cnt = k => r.list.filter(f => f.kind === k).length, bar = rangeBar(from, to, redraw, box);
   const byCat = r.cats.map(c => ({ c, n: r.list.filter(f => f.kind === 'Chê' && f.category === c).length })).filter(x => x.n).sort((a, b) => b.n - a.n);
   box.innerHTML = `<div class="card ev-bar">${bar.html}
@@ -87,15 +85,26 @@ async function fbList(box, redraw) {
       <div class="tile"><div class="muted">Chưa cảm ơn / chưa có phương án</div><div class="big">${r.list.filter(f => !f.thanked).length} / ${r.list.filter(f => !f.solution && f.kind !== 'Khen').length}</div></div></div>
     ${byCat.length ? `<p class="muted">Nhóm bị chê nhiều nhất: ${byCat.map(x => `<b>${esc(x.c)}</b> (${x.n})`).join(', ')}</p>` : ''}
     <div class="card"><div class="table-wrap"><table class="ev-table"><thead><tr><th>Ngày</th><th>Loại</th><th>Phân loại</th><th>Feedback của khách</th><th>Phương án</th><th>Cảm ơn</th><th>Ghi bởi</th><th></th></tr></thead>
-      <tbody>${list.map(f => `<tr><td>${dmy(f.date)}</td><td><span class="${KIND_BADGE[f.kind]}">${f.kind}</span></td><td>${esc(f.category)}</td><td style="min-width:220px;white-space:pre-wrap">${esc(f.content)}</td><td style="min-width:160px;white-space:pre-wrap">${esc(f.solution)}</td><td>${f.thanked ? '✓' : ''}</td><td>${esc(f.author)}</td>
-        <td><button class="sm" data-e="${f.id}">Sửa</button> <button class="sm danger" data-x="${f.id}" aria-label="Xóa">${ic('trash')}</button></td></tr>`).join('') || '<tr><td colspan="8" class="empty">Chưa có feedback nào trong khoảng này.</td></tr>'}</tbody></table></div></div>`;
+      <tbody id="fbRows"></tbody></table></div></div>`;
   bar.bind();
-  $('#fk', box).onchange = e => { fbKind = e.target.value; redraw(); }; $('#fc', box).onchange = e => { fbCat = e.target.value; redraw(); };
+  const filtered = () => r.list.filter(f => (!fbKind || f.kind === fbKind) && (!fbCat || f.category === fbCat));
+  const paintList = () => {
+    const list = filtered();
+    $('#fbRows', box).innerHTML = list.map(f => `<tr><td>${dmy(f.date)}</td><td><span class="${KIND_BADGE[f.kind]}">${f.kind}</span></td><td>${esc(f.category)}</td><td style="min-width:220px;white-space:pre-wrap">${esc(f.content)}</td><td style="min-width:160px;white-space:pre-wrap">${esc(f.solution)}</td><td>${f.thanked ? '✓' : ''}</td><td>${esc(f.author)}</td>
+      <td><button class="sm" data-e="${f.id}">Sửa</button> <button class="sm danger" data-x="${f.id}" aria-label="Xóa">${ic('trash')}</button></td></tr>`).join('') || '<tr><td colspan="8" class="empty">Chưa có feedback nào trong khoảng này.</td></tr>';
+    $$('[data-e]', box).forEach(b => b.onclick = () => fbForm(list.find(f => f.id === Number(b.dataset.e)), r.kinds, r.cats, redraw));
+    $$('[data-x]', box).forEach(b => b.onclick = safe(async () => { if (!await confirmBox('Xóa feedback này?')) return; await post(`/api/cfb-admin/${b.dataset.x}/delete`); toast('Đã xóa'); redraw(); }));
+  };
+  paintList();
+  $('#fk', box).onchange = e => { fbKind = e.target.value; paintList(); };
+  $('#fc', box).onchange = e => { fbCat = e.target.value; paintList(); };
   $('#add', box).onclick = () => fbForm({ date: today(), kind: '', category: r.cats[0], content: '', solution: '', thanked: false }, r.kinds, r.cats, redraw);
-  $$('[data-e]', box).forEach(b => b.onclick = () => fbForm(list.find(f => f.id === Number(b.dataset.e)), r.kinds, r.cats, redraw));
-  $$('[data-x]', box).forEach(b => b.onclick = safe(async () => { if (!await confirmBox('Xóa feedback này?')) return; await post(`/api/cfb-admin/${b.dataset.x}/delete`); toast('Đã xóa'); redraw(); }));
-  $('#xl', box).onclick = () => download(new Blob([buildXlsx([sheetOf('Feedback_khach_hang', [['Ngày', 'text'], ['Loại đánh giá', 'text'], ['Phân loại vấn đề', 'text'], ['Feedback của khách', 'text'], ['Phương án', 'text'], ['Đã cảm ơn', 'text'], ['Ghi bởi', 'text']],
-    list.map(f => [dmyFull(f.date), f.kind, f.category, f.content, f.solution, f.thanked ? 'Có' : 'Chưa', f.author]))])], { type: XLSX_T }), `keng-nv_feedback-khach_${from}_${to}.xlsx`);
+  $('#xl', box).onclick = safe(async () => {
+    const { buildXlsx } = await import('/xlsx-lite.js');
+    const list = filtered();
+    download(new Blob([buildXlsx([sheetOf('Feedback_khach_hang', [['Ngày', 'text'], ['Loại đánh giá', 'text'], ['Phân loại vấn đề', 'text'], ['Feedback của khách', 'text'], ['Phương án', 'text'], ['Đã cảm ơn', 'text'], ['Ghi bởi', 'text']],
+      list.map(f => [dmyFull(f.date), f.kind, f.category, f.content, f.solution, f.thanked ? 'Có' : 'Chưa', f.author]))])], { type: XLSX_T }), `keng-nv_feedback-khach_${from}_${to}.xlsx`);
+  });
 }
 
 // Sheet "Feedback daily": A ngày (có thể để trống = cùng ngày dòng trên), B loại, C phân loại, D feedback, E phương án, F đã cảm ơn.

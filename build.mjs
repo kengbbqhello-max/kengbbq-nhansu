@@ -1,7 +1,8 @@
-// Dựng dist cho Cloudflare Pages: node build.mjs admin (QL NHÂN SỰ) hoặc node build.mjs staff (KẺNG NV). File tĩnh phục vụ thẳng, chỉ /api/*, /internal/*, /sso chạy code.
+// Dựng dist cho Cloudflare Pages: node build.mjs admin (QL NHÂN SỰ) hoặc node build.mjs staff (KẺNG NV). Gộp CSS, minify JS/CSS bằng esbuild.
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { extname, basename, join } from 'node:path';
+import { transformSync } from 'esbuild';
 
 const mode = process.argv[2];
 if (!['admin', 'staff'].includes(mode)) { console.error('Dùng: node build.mjs admin | staff'); process.exit(1); }
@@ -10,13 +11,15 @@ cpSync('public-shared', 'dist', { recursive: true }); // dùng chung
 cpSync(mode === 'admin' ? 'public-admin' : 'public-staff', 'dist', { recursive: true }); // file riêng của từng web ghi đè
 if (mode === 'staff') rmSync('dist/khach.js', { force: true }); // khach.js chỉ dùng cho admin (nhập Excel feedback)
 
-// Content-hash mọi file .js/.css ở root dist/ -> /assets/<name>.<hash8>.<ext> (lặp cố định điểm)
+// Minify JS/CSS bằng esbuild, gộp CSS theo từng trang, và content-hash (/assets/<name>.<hash8>.<ext>) lặp cố định điểm
 const hash8 = buf => createHash('sha256').update(buf).digest('hex').slice(0, 8);
 const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const rootFiles = readdirSync('dist', { withFileTypes: true }).filter(d => d.isFile()).map(d => d.name);
-const assetFiles = rootFiles.filter(f => /\.(js|css)$/.test(f));
+const jsFiles = rootFiles.filter(f => f.endsWith('.js'));
+const cssFiles = rootFiles.filter(f => f.endsWith('.css'));
+const htmlFiles = rootFiles.filter(f => f.endsWith('.html'));
 
-const contents = new Map(assetFiles.map(f => [f, readFileSync(join('dist', f), 'utf8')]));
+const contents = new Map(jsFiles.map(f => [f, transformSync(readFileSync(join('dist', f), 'utf8'), { loader: 'js', minify: true, target: 'es2022' }).code]));
 const applyMap = (text, map) => {
   let out = text;
   for (const [oldUrl, newUrl] of map) {
@@ -24,13 +27,13 @@ const applyMap = (text, map) => {
   }
   return out;
 };
-let finalMap = new Map(assetFiles.map(f => ['/' + f, '/' + f]));
+let finalMap = new Map(jsFiles.map(f => ['/' + f, '/' + f]));
 let finalContents = new Map(contents);
 let converged = false;
 for (let pass = 0; pass < 8; pass++) {
   const nextContents = new Map();
   const nextMap = new Map();
-  for (const f of assetFiles) {
+  for (const f of jsFiles) {
     const out = applyMap(contents.get(f), finalMap);
     const ext = extname(f), base = basename(f, ext);
     nextContents.set(f, out);
@@ -44,15 +47,34 @@ for (let pass = 0; pass < 8; pass++) {
 if (!converged) throw new Error('Không hội tụ hash asset sau 8 lượt (có import vòng tròn?)');
 
 const writtenAssets = new Set();
-for (const f of assetFiles) {
+for (const f of jsFiles) {
   const newUrl = finalMap.get('/' + f);
   writeFileSync(join('dist', newUrl.slice(1)), finalContents.get(f));
   writtenAssets.add(newUrl);
   unlinkSync(join('dist', f));
 }
 
+const cssRaw = new Map(cssFiles.map(f => [f, readFileSync(join('dist', f), 'utf8')]));
+const cssBundles = new Map();
+const cssLinkRe = /(?:<link\s+rel=["']stylesheet["']\s+href=["']\/([^"'/?#]+\.css)["']\s*\/?>\s*)+/gi;
+const bundleCssInHtml = (html, label) => html.replace(cssLinkRe, block => {
+  const hrefs = [...block.matchAll(/href=["']\/([^"'/?#]+\.css)["']/gi)].map(m => m[1]);
+  const key = hrefs.join('+');
+  if (!cssBundles.has(key)) {
+    for (const h of hrefs) if (!cssRaw.has(h)) throw new Error(`Thiếu file CSS /${h} trong ${label}`);
+    const min = transformSync(hrefs.map(h => cssRaw.get(h)).join('\n'), { loader: 'css', minify: true }).code;
+    const name = hrefs.length === 1 ? basename(hrefs[0], '.css') : 'app';
+    const url = `/assets/${name}.${hash8(min)}.css`;
+    writeFileSync(join('dist', url.slice(1)), min);
+    writtenAssets.add(url);
+    cssBundles.set(key, { url, css: min });
+  }
+  return `<link rel="stylesheet" href="${cssBundles.get(key).url}">\n`;
+});
+
+const oldUrls = [...finalMap.keys(), ...cssFiles.map(f => '/' + f)];
 const verifyText = (label, text) => {
-  for (const oldUrl of finalMap.keys()) {
+  for (const oldUrl of oldUrls) {
     if (new RegExp(`(['"\\(])${escRe(oldUrl)}(['"\\)])`).test(text)) {
       throw new Error(`Chưa đổi hết đường dẫn ${oldUrl} trong ${label}`);
     }
@@ -69,13 +91,15 @@ const verifyText = (label, text) => {
   }
 };
 
-for (const f of assetFiles) verifyText(finalMap.get('/' + f), finalContents.get(f));
-for (const f of rootFiles.filter(f => f.endsWith('.html'))) {
+for (const f of htmlFiles) {
   const htmlPath = join('dist', f);
-  const updated = applyMap(readFileSync(htmlPath, 'utf8'), finalMap);
+  const updated = applyMap(bundleCssInHtml(readFileSync(htmlPath, 'utf8'), f), finalMap);
   writeFileSync(htmlPath, updated);
   verifyText(f, updated);
 }
+for (const f of cssFiles) unlinkSync(join('dist', f));
+for (const { url, css } of cssBundles.values()) verifyText(url, css);
+for (const f of jsFiles) verifyText(finalMap.get('/' + f), finalContents.get(f));
 
 writeFileSync('dist/_routes.json', JSON.stringify({ version: 1, include: ['/api/*', ...(mode === 'admin' ? ['/internal/*', '/sso'] : [])], exclude: [] }, null, 1));
 const project = { admin: 'kengbbq-nhansu', staff: 'kengbbq-nv' }[mode];
@@ -113,4 +137,4 @@ writeFileSync('dist/_headers', `/assets/*
 /
   Cache-Control: public, max-age=0, must-revalidate
 `);
-console.log('Đã dựng dist cho', mode, '(' + finalMap.size + ' assets đã hash)');
+console.log('Đã dựng dist cho', mode, '(' + writtenAssets.size + ' assets đã minify & hash)');

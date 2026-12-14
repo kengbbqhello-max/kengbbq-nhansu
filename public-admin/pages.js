@@ -1,8 +1,6 @@
 // Các màn hình của web QL Nhân Sự: tổng quan, duyệt, xếp ca tuần, bảng công, bảng lương, nhân viên, ca làm, cài đặt.
 import { $, $$, api, post, esc, vnd, num, hhmm, dmy, dmyFull, today, addDays, monday, dow, monthOf, addMonth, monthLabel, initials, shc, back, REQ, REQ_ICON, PAY, payslipHtml, bankLine, qrImg, copyText,
-  toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody } from '/core.js';
-import { buildXlsx } from '/xlsx-lite.js';
-import { exportSlip } from '/payslip-export.js';
+  toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody, getPositions, invalidatePositions, invalidatePending } from '/core.js';
 
 const monthNav = m => `<div class="week-nav"><button data-m="-1" aria-label="Tháng trước">${back}</button><b>${monthLabel(m)}</b><button data-m="1" aria-label="Tháng sau">${ic('arrow')}</button></div>`;
 const sheetOf = (name, cols, rows) => ({ name, columns: cols.map(([label, type]) => ({ label, type })), header: cols.map(c => c[0]), rows });
@@ -62,7 +60,7 @@ function paintTongQuan(el, d) {
 
 // ---------- duyệt: xin vào nhóm, ứng lương, chấm bù ----------
 export async function duyet(el) {
-  const [d, positions] = await Promise.all([api('/api/duyet'), api('/api/positions')]);
+  const [d, positions] = await Promise.all([api('/api/duyet'), getPositions()]);
   const desc = r => r.type === 'bu_cong' ? `${dmyFull(r.date)} · ${r.time_in}–${r.time_out}${r.shift_name ? ' · ' + esc(r.shift_name) : ''}` : r.type === 'ung_luong' ? `${dmyFull(r.date)} · ${vnd(r.amount)}` : dmyFull(r.date);
   const btns = (k, id) => `<div class="act"><button class="sm danger" data-no="${k}:${id}">Từ chối</button><button class="sm primary" data-ok="${k}:${id}">Duyệt</button></div>`;
   const empty = !d.joins.length && !d.requests.length;
@@ -71,14 +69,14 @@ export async function duyet(el) {
       <select class="pos-pick" data-pos="${u.id}" aria-label="Chức vụ">${positions.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>${btns('join', u.id)}</li>`).join('')}</ul></div>` : ''}
     ${d.requests.length ? `<div class="card"><h2>${gi('send')} Xin xét duyệt</h2><ul class="list">${d.requests.map(r => `<li><span>${gi(REQ_ICON[r.type])}</span><div><b>${esc(r.user_name)} · ${REQ[r.type]}</b><div class="muted">${desc(r)}${r.reason ? ' · ' + esc(r.reason) : ''}</div></div>${btns('req', r.id)}</li>`).join('')}</ul></div>` : ''}`;
   const act = (kind, id, approve) => ({ join: () => post(`/api/users/${id}/join`, { approve, position_id: Number($(`[data-pos="${id}"]`, el)?.value) }), req: () => post(`/api/requests/${id}/decide`, { approve }) })[kind]();
-  $$('[data-ok],[data-no]', el).forEach(b => b.onclick = safe(async () => { const [k, id] = (b.dataset.ok || b.dataset.no).split(':'); await act(k, id, 'ok' in b.dataset); toast('ok' in b.dataset ? 'Đã duyệt' : 'Đã từ chối'); duyet(el); }));
+  $$('[data-ok],[data-no]', el).forEach(b => b.onclick = safe(async () => { const [k, id] = (b.dataset.ok || b.dataset.no).split(':'); await act(k, id, 'ok' in b.dataset); invalidatePending(); toast('ok' in b.dataset ? 'Đã duyệt' : 'Đã từ chối'); duyet(el); }));
 }
 
 // ---------- xếp ca tuần (theo chức vụ, có gợi ý lịch rảnh) ----------
 let planWeek = monday(addDays(today(), 7));
 export async function xepCa(el) {
   const from = planWeek, to = addDays(from, 6), td = today();
-  const [users, shifts, rows, av, positions] = await Promise.all([api('/api/users'), api('/api/shifts'), api(`/api/roster?all=1&from=${from}&to=${to}`), api('/api/avail/all?week=' + from), api('/api/positions')]);
+  const [users, shifts, rows, av, positions] = await Promise.all([api('/api/users'), api('/api/shifts'), api(`/api/roster?all=1&from=${from}&to=${to}`), api('/api/avail/all?week=' + from), getPositions()]);
   const staff = users.filter(u => u.active), days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
   const freeOf = (uid, d) => av.items.filter(a => a.user_id === uid && a.date === d).map(a => shifts.find(s => s.id === a.shift_id)).filter(Boolean);
   const submitted = new Map(av.weeks.map(w => [w.user_id, w]));
@@ -124,11 +122,14 @@ export async function bangCong(el) {
       <td class="num">${r.early || 0}</td><td class="num">${r.forgot ? `<span class="minus">${r.forgot}</span>` : 0}</td><td class="num">${r.suspect ? `<span class="minus">${r.suspect}</span>` : 0}</td></tr>`).join('')}</tbody></table></div>
     <p class="muted">Bấm vào một nhân viên để xem chi tiết từng ngày, sửa giờ hoặc thêm bản ghi.</p></div>`;
   $$('[data-m]', el).forEach(b => b.onclick = () => { ccMonth = addMonth(ccMonth, Number(b.dataset.m)); bangCong(el); });
-  $('#xl', el).onclick = () => download(new Blob([buildXlsx([
-    sheetOf('Tong_hop', [['Nhân viên', 'text'], ['Chức vụ', 'text'], ['Ngày công', 'int'], ['Giờ làm', 'qty'], ['Số lần trễ', 'int'], ['Phút trễ', 'int'], ['Về sớm', 'int'], ['Quên ra ca', 'int'], ['Nghi chấm hộ', 'int']], rows.map(r => [r.u.name, r.u.position || '', r.days, Math.round(r.hours * 100) / 100, r.late, r.lateMin, r.early, r.forgot, r.suspect])),
-    sheetOf('Chi_tiet', [['Nhân viên', 'text'], ['Ngày', 'text'], ['Ca', 'text'], ['Giờ vào', 'text'], ['Giờ ra', 'text'], ['Phút trễ', 'int'], ['Phút về sớm', 'int'], ['Ghi chú', 'text']],
-      data.checkins.map(c => [data.users.find(u => u.id === c.user_id)?.name || '', c.date, c.shift_name || 'Ngoài ca', hhmm(c.in_at), c.out_at ? hhmm(c.out_at) : 'Quên ra ca', c.late_min, c.early_min, c.note || ''])),
-  ])], { type: XLSX_T }), `keng-nv_bang-cong_${ccMonth}.xlsx`);
+  $('#xl', el).onclick = safe(async () => {
+    const { buildXlsx } = await import('/xlsx-lite.js');
+    download(new Blob([buildXlsx([
+      sheetOf('Tong_hop', [['Nhân viên', 'text'], ['Chức vụ', 'text'], ['Ngày công', 'int'], ['Giờ làm', 'qty'], ['Số lần trễ', 'int'], ['Phút trễ', 'int'], ['Về sớm', 'int'], ['Quên ra ca', 'int'], ['Nghi chấm hộ', 'int']], rows.map(r => [r.u.name, r.u.position || '', r.days, Math.round(r.hours * 100) / 100, r.late, r.lateMin, r.early, r.forgot, r.suspect])),
+      sheetOf('Chi_tiet', [['Nhân viên', 'text'], ['Ngày', 'text'], ['Ca', 'text'], ['Giờ vào', 'text'], ['Giờ ra', 'text'], ['Phút trễ', 'int'], ['Phút về sớm', 'int'], ['Ghi chú', 'text']],
+        data.checkins.map(c => [data.users.find(u => u.id === c.user_id)?.name || '', c.date, c.shift_name || 'Ngoài ca', hhmm(c.in_at), c.out_at ? hhmm(c.out_at) : 'Quên ra ca', c.late_min, c.early_min, c.note || ''])),
+    ])], { type: XLSX_T }), `keng-nv_bang-cong_${ccMonth}.xlsx`);
+  });
   $$('tr.click', el).forEach(tr => tr.onclick = () => ccDetail(Number(tr.dataset.u), rows, shifts, () => bangCong(el), data.locked));
 }
 function ccDetail(uid, rows, shifts, done, locked) {
@@ -171,8 +172,11 @@ function paintBangLuong(el, { locked, list, confirm }) {
   $('#lock', el)?.addEventListener('click', safe(async () => { if (!await confirmBox(`Chốt lương ${monthLabel(lgMonth)} của chi nhánh này? Sau khi chốt, công, thưởng, trừ sẽ bị khóa.`)) return; await post('/api/luong/lock', { month: lgMonth }); toast('Đã chốt lương'); bangLuong(el); }));
   $('#unlock', el)?.addEventListener('click', safe(async () => { if (!await confirmBox('Mở chốt? Phần lương đã chốt và các phiếu đã gửi của chi nhánh này sẽ bị xóa, bạn phải chốt và gửi lại.')) return; await post('/api/luong/unlock', { month: lgMonth }); toast('Đã mở chốt'); bangLuong(el); }));
   $('#send', el)?.addEventListener('click', safe(async () => { if (!await confirmBox('Xác nhận phiếu lương cho nhân viên có chi nhánh chính là chi nhánh này? Nhân viên sẽ thấy phiếu từ đầu ngày 4.')) return; const r = await post('/api/luong/send', { month: lgMonth }); toast(`Đã xác nhận ${r.sent} phiếu lương${r.skipped ? `, ${r.skipped} phiếu chờ chi nhánh khác chốt` : ''}`); bangLuong(el); }));
-  $('#xl', el).onclick = () => download(new Blob([buildXlsx([sheetOf('Bang_luong', [['Nhân viên', 'text'], ['Chức vụ', 'text'], ['Kiểu lương', 'text'], ['Ngày công', 'int'], ['Giờ làm', 'qty'], ['Lương cơ bản', 'money'], ['Thưởng, phụ cấp', 'money'], ['Khoản trừ', 'money'], ['Trừ đi muộn, về sớm', 'money'], ['Lương tại chi nhánh', 'money'], ['Chi nhánh chính', 'text'], ['Tổng phiếu', 'money'], ['Đã ứng', 'money'], ['Đã trả', 'money'], ['Còn phải trả', 'money']],
-    list.map(p => { const s = p.sec || {}; return [p.name, p.position, PAY[s.pay_type] || '', s.days, s.hours, s.base, s.plus, s.minus, s.late_fine, s.subtotal, p.is_main ? 'Có' : 'Không', p.is_main ? p.slip.total : '', p.is_main ? p.slip.advance : '', p.is_main ? p.slip.paid : '', p.is_main ? p.slip.due : '']; }))])], { type: XLSX_T }), `keng-nv_bang-luong_${lgMonth}.xlsx`);
+  $('#xl', el).onclick = safe(async () => {
+    const { buildXlsx } = await import('/xlsx-lite.js');
+    download(new Blob([buildXlsx([sheetOf('Bang_luong', [['Nhân viên', 'text'], ['Chức vụ', 'text'], ['Kiểu lương', 'text'], ['Ngày công', 'int'], ['Giờ làm', 'qty'], ['Lương cơ bản', 'money'], ['Thưởng, phụ cấp', 'money'], ['Khoản trừ', 'money'], ['Trừ đi muộn, về sớm', 'money'], ['Lương tại chi nhánh', 'money'], ['Chi nhánh chính', 'text'], ['Tổng phiếu', 'money'], ['Đã ứng', 'money'], ['Đã trả', 'money'], ['Còn phải trả', 'money']],
+      list.map(p => { const s = p.sec || {}; return [p.name, p.position, PAY[s.pay_type] || '', s.days, s.hours, s.base, s.plus, s.minus, s.late_fine, s.subtotal, p.is_main ? 'Có' : 'Không', p.is_main ? p.slip.total : '', p.is_main ? p.slip.advance : '', p.is_main ? p.slip.paid : '', p.is_main ? p.slip.due : '']; }))])], { type: XLSX_T }), `keng-nv_bang-luong_${lgMonth}.xlsx`);
+  });
   $$('tr.click', el).forEach(tr => tr.onclick = () => slip(list.find(p => p.user_id === Number(tr.dataset.u)), () => bangLuong(el)));
 }
 function slip(item, done) {
@@ -190,7 +194,8 @@ function slip(item, done) {
     <p style="margin-bottom:0"><button data-close style="width:100%">Đóng</button></p>`, 'dlg-lg');
   const refresh = () => { m.close(); done(); };
   $('#cpAcc', m)?.addEventListener('click', () => copyText(p.bank_acc, 'số tài khoản')); $('#cpDue', m)?.addEventListener('click', () => copyText(String(p.due), 'số tiền'));
-  $('#png', m)?.addEventListener('click', safe(() => exportSlip(p, 'Kẻng BBQ', 'png'))); $('#pdf', m)?.addEventListener('click', safe(() => exportSlip(p, 'Kẻng BBQ', 'pdf')));
+  $('#png', m)?.addEventListener('click', safe(async () => { const { exportSlip } = await import('/payslip-export.js'); return exportSlip(p, 'Kẻng BBQ', 'png'); }));
+  $('#pdf', m)?.addEventListener('click', safe(async () => { const { exportSlip } = await import('/payslip-export.js'); return exportSlip(p, 'Kẻng BBQ', 'pdf'); }));
   $('#sendOne', m)?.addEventListener('click', safe(async () => { await post('/api/luong/send', { month: lgMonth, user_id: p.user_id }); toast('Đã xác nhận phiếu lương của ' + p.name); refresh(); }));
   $$('[data-da]', m).forEach(b => b.onclick = safe(async () => { await post(`/api/luong/adjust/${b.dataset.da}/delete`); refresh(); }));
   $$('[data-dp]', m).forEach(b => b.onclick = safe(async () => { await post(`/api/luong/pay/${b.dataset.dp}/delete`); refresh(); }));
@@ -208,7 +213,7 @@ function slip(item, done) {
 
 // ---------- nhân viên của chi nhánh đang chọn (nhóm theo chức vụ) ----------
 export async function nhanVien(el) {
-  const [list, positions] = await Promise.all([api('/api/users'), api('/api/positions')]), all = ctx.shop.all;
+  const [list, positions] = await Promise.all([api('/api/users'), getPositions()]), all = ctx.shop.all;
   const view = !ctx.user.perms.includes('nhanvien'); // Leader chỉ xem, không thấy lương
   const posName = id => positions.find(p => p.id === id)?.name || 'Chưa có chức vụ';
   const order = positions.map(p => p.id), rank = u => { const i = order.indexOf(u.position_id); return i < 0 ? order.length : i; };
@@ -272,7 +277,7 @@ export async function ca(el) {
 // ---------- cài đặt ----------
 const BANKS = [['970436', 'Vietcombank'], ['970415', 'VietinBank'], ['970418', 'BIDV'], ['970405', 'Agribank'], ['970407', 'Techcombank'], ['970422', 'MB Bank'], ['970416', 'ACB'], ['970432', 'VPBank'], ['970423', 'TPBank'], ['970403', 'Sacombank'], ['970441', 'VIB'], ['970437', 'HDBank']];
 export async function caiDat(el) {
-  const [s, positions] = await Promise.all([api('/api/settings'), api('/api/positions')]);
+  const [s, positions] = await Promise.all([api('/api/settings'), getPositions()]);
   const f = (id, label, v, extra = '') => `<p><label for="${id}">${label}</label><input id="${id}" value="${esc(v)}" ${extra}></p>`;
   el.innerHTML = `<div class="page-head"><h1>Cài đặt</h1><button class="primary" id="save">${ic('save')} Lưu cài đặt</button></div>
     <div class="grid2"><div class="card"><h2>${gi('pin')} Chấm công đúng nơi · ${esc(s.branch_name)}</h2><div class="row">${f('site_lat', 'Vĩ độ', s.site_lat, 'inputmode="decimal"')}${f('site_lng', 'Kinh độ', s.site_lng, 'inputmode="decimal"')}</div>
@@ -295,12 +300,12 @@ export async function caiDat(el) {
   });
   critCard($('#critCard', el));
   $('#newcode', el).onclick = safe(async () => { if (await confirmBox('Đổi mã nhóm? Mã cũ sẽ không dùng được nữa.')) { await post('/api/settings', { new_join_code: true }); caiDat(el); } });
-  $('#addPos', el).onsubmit = safe(async e => { e.preventDefault(); await post('/api/positions', { name: $('#posName', el).value }); caiDat(el); });
-  $$('[data-mv]', el).forEach(b => b.onclick = safe(async () => { const [id, dir] = b.dataset.mv.split(':'); await post(`/api/positions/${id}/move`, { dir }); caiDat(el); }));
-  $$('[data-dp]', el).forEach(b => b.onclick = safe(async () => { if (await confirmBox('Xóa chức vụ này?')) { await post(`/api/positions/${b.dataset.dp}/delete`); caiDat(el); } }));
+  $('#addPos', el).onsubmit = safe(async e => { e.preventDefault(); await post('/api/positions', { name: $('#posName', el).value }); invalidatePositions(); caiDat(el); });
+  $$('[data-mv]', el).forEach(b => b.onclick = safe(async () => { const [id, dir] = b.dataset.mv.split(':'); await post(`/api/positions/${id}/move`, { dir }); invalidatePositions(); caiDat(el); }));
+  $$('[data-dp]', el).forEach(b => b.onclick = safe(async () => { if (await confirmBox('Xóa chức vụ này?')) { await post(`/api/positions/${b.dataset.dp}/delete`); invalidatePositions(); caiDat(el); } }));
   $$('[data-rn]', el).forEach(b => b.onclick = () => {
     const p = positions.find(x => x.id === Number(b.dataset.rn)), d = modal(`<h2>Đổi tên chức vụ</h2><form id="f"><p><input id="n" value="${esc(p.name)}" required></p><div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
-    $('#f', d).onsubmit = safe(async e => { e.preventDefault(); await post('/api/positions', { id: p.id, name: $('#n', d).value }); d.close(); caiDat(el); });
+    $('#f', d).onsubmit = safe(async e => { e.preventDefault(); await post('/api/positions', { id: p.id, name: $('#n', d).value }); invalidatePositions(); d.close(); caiDat(el); });
   });
 }
 

@@ -2,6 +2,7 @@
 // Song song hóa toàn bộ truy vấn + gộp lịch tuần đa chi nhánh thành 1 câu SQL (từ 14+N tuần tự xuống 1 đợt song song).
 const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400e3).toISOString().slice(0, 10);
 const round = (n, d = 1) => Math.round((n || 0) * 10 ** d) / 10 ** d;
+const vnHm = iso => iso ? new Date(new Date(iso).getTime() + 7 * 3600e3).toISOString().slice(11, 16) : '';
 
 export async function nvSummary(q, { today, days = 7, branch = 0 }) {
   const from = addDays(today, -(days - 1)), b = Number(branch) || 0, bf = col => (b ? ` and ${col} = ${b}` : '');
@@ -17,7 +18,9 @@ export async function nvSummary(q, { today, days = 7, branch = 0 }) {
     q(`select u.name, br.name branch, r.type, r.date, r.amount from nv_requests r join nv_users u on u.id = r.user_id join nv_branches br on br.id = r.branch_id where r.status = 'cho'${bf('r.branch_id')} order by r.created_at`),
     q(`select sum(case when out_at is not null then ${hours} end) h, count(*) filter (where forgot = 1) forgot from nv_checkins where date between '${from}' and '${today}'${bf('branch_id')}`),
     q(`select avg(total) a from nv_evals where date between '${from}' and '${today}'${bf('branch_id')}`),
-    q(`select coalesce(sum(p.amount), 0) s from nv_payments p where p.month = '${month}'`),
+    q(b
+      ? `select coalesce(sum(p.amount), 0) s from nv_payments p join nv_members m on m.user_id = p.user_id and m.is_main = 1 where p.month = '${month}' and m.branch_id = ${b}`
+      : `select coalesce(sum(p.amount), 0) s from nv_payments p where p.month = '${month}'`),
     q(`select br.id, br.name, coalesce(sum(case when c.out_at is not null then ${hours} end), 0) h, count(c.id) n, count(c.id) filter (where c.late_min > 0) late from nv_branches br left join nv_checkins c on c.branch_id = br.id and c.date between '${from}' and '${today}' where br.active = 1${b ? ` and br.id = ${b}` : ''} group by br.id order by br.id`),
     q(`select date d, sum(case when out_at is not null then ${hours} end) h, count(*) filter (where late_min > 0) late from nv_checkins where date between '${from}' and '${today}'${bf('branch_id')} group by date`),
     q(`select sh.branch_id, u.name, r.date, sh.name shift, sh.start from nv_roster r join nv_shifts sh on sh.id = r.shift_id join nv_users u on u.id = r.user_id where r.status = 'duyet' and r.date between '${mon}' and '${week[6]}'${bf('sh.branch_id')} order by sh.start`),
@@ -61,7 +64,7 @@ export async function nvSummary(q, { today, days = 7, branch = 0 }) {
       { title: 'Lượt đi trễ theo ngày', type: 'line', labels: dates, series: [{ name: 'Đi trễ', data: dates.map(d => round(dayMap.get(d)?.late)) }] },
     ],
     tables: [
-      { title: 'Đang làm lúc này', cols: ['Nhân viên', 'Chi nhánh', 'Vào ca'], rows: working.map(r => [r.name, r.branch, r.in_at.slice(11, 16)]) },
+      { title: 'Đang làm lúc này', cols: ['Nhân viên', 'Chi nhánh', 'Vào ca'], rows: working.map(r => [r.name, r.branch, vnHm(r.in_at)]) },
       { title: 'Yêu cầu chờ duyệt', cols: ['Nhân viên', 'Chi nhánh', 'Loại', 'Ngày', 'Số tiền'], rows: pending.map(r => [r.name, r.branch, r.type === 'ung_luong' ? 'Ứng lương' : 'Chấm bù', r.date, r.amount ? { v: r.amount, fmt: 'vnd' } : '']) },
       { title: 'Đi trễ hôm nay', cols: ['Nhân viên', 'Chi nhánh', 'Trễ (phút)'], rows: late.map(r => [r.name, r.branch, r.late_min]) },
       ...weekTables,

@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import bwipjs from 'bwip-js';
+import { renderSVG } from 'uqr';
 import { nvSummary } from './summary.js';
 import { verifySso, ssoFail } from './sso.js';
 
@@ -777,7 +777,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   });
   R('GET', '/api/qr.svg', ({ query }, res) => {
     res.setHeader('Content-Type', 'image/svg+xml'); res.setHeader('Cache-Control', 'private, max-age=3600');
-    return { raw: bwipjs.toSVG({ bcid: 'qrcode', text: str(query.text, 'nội dung', { max: 600 }), eclevel: 'M', scale: 4, padding: 2 }) };
+    return { raw: renderSVG(str(query.text, 'nội dung', { max: 600 }), { ecc: 'M', border: 2, pixelSize: 4 }) };
   });
 
   // ---------- đánh giá nhân sự hằng ngày (theo bảng đánh giá của quán: 7 tiêu chí có tỷ trọng, thang 0/25/50/75/100) ----------

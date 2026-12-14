@@ -19,6 +19,14 @@ for (const mode of ['admin', 'staff']) {
     assert.ok(htmls.length >= 1);
     assert.ok(assets.length >= 2);
 
+    for (const file of htmls) {
+      const text = readFileSync(file, 'utf8');
+      const cssLinks = [...text.matchAll(/<link\s+rel="stylesheet"\s+href="(\/assets\/[^"]+\.css)">/g)];
+      assert.equal(cssLinks.length, 1, `mỗi HTML phải gộp còn đúng 1 CSS bundle (${file})`);
+      assert.match(text, /plus-jakarta-sans-vietnamese-wght-normal\.woff2/);
+      assert.match(text, /plus-jakarta-sans-latin-wght-normal\.woff2/);
+    }
+
     for (const file of [...htmls, ...assets]) {
       const text = readFileSync(file, 'utf8');
       for (const m of text.matchAll(/\/assets\/[A-Za-z0-9_.-]+/g)) {

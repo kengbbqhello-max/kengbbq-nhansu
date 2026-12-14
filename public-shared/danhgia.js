@@ -1,6 +1,5 @@
 // Đánh giá nhân sự hằng ngày, dùng chung cho QL Nhân Sự (quản lý) và KẺNG NV (nhân viên giữ chức vụ Leader).
-import { $, $$, api, post, esc, dmyFull, today, addDays, addMonth, back, toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody } from '/core.js';
-import { buildXlsx } from '/xlsx-lite.js';
+import { $, $$, api, post, esc, dmyFull, today, addDays, addMonth, back, toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody, getPositions } from '/core.js';
 
 const sheetOf = (name, cols, rows) => ({ name, columns: cols.map(([label, type]) => ({ label, type })), header: cols.map(c => c[0]), rows });
 const SC = [0, 25, 50, 75, 100];
@@ -16,7 +15,7 @@ export async function danhGia(el, importTab = null) {
 }
 
 async function evDay(box, redraw) {
-  const [d, positions] = await Promise.all([api('/api/eval/day?date=' + evDate), api('/api/positions')]), crit = d.criteria;
+  const [d, positions] = await Promise.all([api('/api/eval/day?date=' + evDate), getPositions()]), crit = d.criteria;
   const full = Object.fromEntries(crit.map(k => [k.id, 100])), total = s => Math.round(crit.reduce((x, k) => x + k.weight * (s[k.id] ?? 100), 0)) / 100;
   const rows = d.rows.map(r => ({ ...r, on: true, open: false, saved: !!r.eval, scores: { ...full, ...(r.eval?.scores || {}) } })), others = [...d.others];
   if (!crit.length) return (box.innerHTML = '<div class="card empty">Chi nhánh chưa có tiêu chí đánh giá. Tạo ở Cài đặt.</div>');
@@ -56,22 +55,32 @@ const rangeOf = () => {
 };
 async function evSummary(box, redraw) {
   const [from, to] = rangeOf(), s = await api(`/api/eval/summary?from=${from}&to=${to}`), positions = [...new Set(s.list.map(r => r.position))].sort();
-  const list = s.list.filter(r => !evPos || r.position === evPos), names = s.criteria.map(k => k.name);
+  const names = s.criteria.map(k => k.name);
   const cv = (r, n) => r.criteria.find(c => c.name === n)?.avg;
   box.innerHTML = `<div class="card ev-bar"><select id="rg" style="width:auto">${[['thang', 'Tháng này'], ['truoc', 'Tháng trước'], ['30', '30 ngày qua'], ['tuy', 'Tùy chọn']].map(([k, l]) => `<option value="${k}" ${evRange === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       ${evRange === 'tuy' ? `<input type="date" id="f1" value="${from}" style="width:auto"><input type="date" id="f2" value="${to}" style="width:auto" max="${today()}">` : `<span class="muted">${dmyFull(from)} – ${dmyFull(to)}</span>`}
       <select id="ps" style="width:auto"><option value="">Mọi vị trí</option>${positions.map(p => `<option value="${esc(p)}" ${evPos === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select><span class="muted">${s.days} ngày có đánh giá</span><button class="sm" id="xl" style="margin-left:auto">${ic('upload')} Xuất Excel</button></div>
     <div class="card"><div class="table-wrap"><table class="ev-table"><thead><tr><th>Nhân viên</th><th>Vị trí</th><th class="num">Số ngày</th><th class="num">ĐTB</th>${s.criteria.map(k => `<th class="num" title="${esc(k.name)}">${esc(k.name.length > 18 ? k.name.slice(0, 16) + '…' : k.name)}<small>${k.weight}%</small></th>`).join('')}</tr></thead>
-      <tbody>${list.map(r => `<tr class="click" data-u="${r.user_id}"><td><b>${esc(r.name)}</b></td><td>${esc(r.position)}</td><td class="num">${r.count}</td><td class="num ${sc(r.avg)}"><b>${fmt(r.avg)}</b></td>${names.map(n => `<td class="num ${sc(cv(r, n) ?? 0)}">${fmt(cv(r, n))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${4 + names.length}" class="empty">Chưa có đánh giá trong khoảng này.</td></tr>`}</tbody></table></div>
+      <tbody id="evRows"></tbody></table></div>
       <p class="muted">ĐTB là trung bình điểm các ngày đã chấm. Màu: xanh đậm từ 95, xanh nhạt từ 85, vàng từ 70, đỏ dưới 70. Bấm vào một nhân viên để xem từng ngày.</p></div>`;
+  const filtered = () => s.list.filter(r => !evPos || r.position === evPos);
+  const paintSummary = () => {
+    const list = filtered();
+    $('#evRows', box).innerHTML = list.map(r => `<tr class="click" data-u="${r.user_id}"><td><b>${esc(r.name)}</b></td><td>${esc(r.position)}</td><td class="num">${r.count}</td><td class="num ${sc(r.avg)}"><b>${fmt(r.avg)}</b></td>${names.map(n => `<td class="num ${sc(cv(r, n) ?? 0)}">${fmt(cv(r, n))}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${4 + names.length}" class="empty">Chưa có đánh giá trong khoảng này.</td></tr>`;
+    $$('tr.click', box).forEach(tr => tr.onclick = safe(async () => {
+      const u = list.find(r => r.user_id === Number(tr.dataset.u)), days = await api(`/api/eval/list?user_id=${u.user_id}&from=${from}&to=${to}`);
+      const m = modal(`<h2>${gi('star')} ${esc(u.name)}</h2><p class="muted" style="margin-top:-6px">${esc(u.position)} · ${dmyFull(from)} – ${dmyFull(to)}</p>
+        ${evalBody({ count: u.count, avg: u.avg, criteria: u.criteria, by_branch: [], list: days })}<p class="muted">Bấm vào một ngày để xem điểm từng tiêu chí. Muốn sửa điểm, vào tab "Chấm hằng ngày" và chọn ngày đó.</p><p style="margin-bottom:0"><button data-close style="width:100%">Đóng</button></p>`, 'dlg-sm');
+      bindEvalBody(m);
+    }));
+  };
+  paintSummary();
   $('#rg', box).onchange = e => { evRange = e.target.value; redraw(); };
   $('#f1', box)?.addEventListener('change', e => { evFrom = e.target.value; redraw(); }); $('#f2', box)?.addEventListener('change', e => { evTo = e.target.value; redraw(); });
-  $('#ps', box).onchange = e => { evPos = e.target.value; redraw(); };
-  $('#xl', box).onclick = () => download(new Blob([buildXlsx([sheetOf('Danh_gia_tong_quat', [['Nhân viên', 'text'], ['Vị trí', 'text'], ['Số ngày', 'int'], ['ĐTB', 'qty'], ...names.map(n => [n, 'qty'])], list.map(r => [r.name, r.position, r.count, r.avg, ...names.map(n => cv(r, n) ?? '')]))])], { type: XLSX_T }), `keng-nv_danh-gia_${from}_${to}.xlsx`);
-  $$('tr.click', box).forEach(tr => tr.onclick = safe(async () => {
-    const u = list.find(r => r.user_id === Number(tr.dataset.u)), days = await api(`/api/eval/list?user_id=${u.user_id}&from=${from}&to=${to}`);
-    const m = modal(`<h2>${gi('star')} ${esc(u.name)}</h2><p class="muted" style="margin-top:-6px">${esc(u.position)} · ${dmyFull(from)} – ${dmyFull(to)}</p>
-      ${evalBody({ count: u.count, avg: u.avg, criteria: u.criteria, by_branch: [], list: days })}<p class="muted">Bấm vào một ngày để xem điểm từng tiêu chí. Muốn sửa điểm, vào tab "Chấm hằng ngày" và chọn ngày đó.</p><p style="margin-bottom:0"><button data-close style="width:100%">Đóng</button></p>`, 'dlg-sm');
-    bindEvalBody(m);
-  }));
+  $('#ps', box).onchange = e => { evPos = e.target.value; paintSummary(); };
+  $('#xl', box).onclick = safe(async () => {
+    const { buildXlsx } = await import('/xlsx-lite.js');
+    const list = filtered();
+    download(new Blob([buildXlsx([sheetOf('Danh_gia_tong_quat', [['Nhân viên', 'text'], ['Vị trí', 'text'], ['Số ngày', 'int'], ['ĐTB', 'qty'], ...names.map(n => [n, 'qty'])], list.map(r => [r.name, r.position, r.count, r.avg, ...names.map(n => cv(r, n) ?? '')]))])], { type: XLSX_T }), `keng-nv_danh-gia_${from}_${to}.xlsx`);
+  });
 }
