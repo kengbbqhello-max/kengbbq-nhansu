@@ -1270,9 +1270,9 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
                 const cur = branches[0], bid = cur?.id ?? null;
                 const s = { ...BRANCH_SETTINGS };
                 if (bid) for (const r of allSet) if (r.branch_id === bid) s[r.key] = r.value;
-                const mePayload = { user: pub(user), shop: { name: cur?.name || 'Chưa có chi nhánh', bid, branches, all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS, _ssoAt: Date.now() };
+                const mePayload = { user: pub(user), shop: { name: cur?.name || 'Chưa có chi nhánh', bid, branches, all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS };
                 const safeJson = v => JSON.stringify(v).replace(/[<>&\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
-                const boot = `<script>history.replaceState(null,"","/");try{sessionStorage.setItem("me:v1",JSON.stringify(${safeJson(mePayload)}));}catch{}</script>`;
+                const boot = `<script>history.replaceState(null,"","/");try{sessionStorage.setItem("me:v1",JSON.stringify(Object.assign(${safeJson(mePayload)},{_ssoAt:Date.now()})));}catch{}</script>`;
                 return new Response(html.replace('</head>', boot + '</head>'), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': cookie, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
               }
             }
