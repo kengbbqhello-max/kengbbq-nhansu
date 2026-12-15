@@ -97,7 +97,7 @@ export function vietQr({ bin, acc, amount, note }) {
 }
 
 // =====================================================================================
-export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock = null, site: fixedSite = 'admin', khUrl = 'https://kengbbq-khachhang.pages.dev' } = {}) {
+export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock = null, site: fixedSite = 'admin', khUrl = 'https://kengbbq-khachhang.pages.dev', directPg = false } = {}) {
   const als = new AsyncLocalStorage(), cur = () => als.getStore().db;
   const q = (sql, ...a) => cur().all(sql, ...a);
   const q1 = (sql, ...a) => cur().get(sql, ...a);
@@ -1171,16 +1171,39 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     if (!res.ok) throw bad(d.error || 'QL Khách Hàng báo lỗi', res.status === 404 ? 404 : 502);
     return d;
   };
+  const BK_STATUS = ['moi', 'xacnhan', 'daden', 'khongden', 'huy'];
   R('GET', '/api/bookings', async ({ user }) => {
-    staffOnly(user); const ids = (await staffBranches(user.id)).map(b => b.id), lead = new Set((await leadBranches(user.id)).map(b => b.id)), from = dateStr(now());
+    staffOnly(user); const ids = (await staffBranches(user.id)).map(b => b.id), lead = new Set((await leadBranches(user.id)).map(b => b.id)), from = dateStr(now()), to = addDays(from, 7);
     if (!ids.length) return { list: [] };
-    const d = await khCall(`/internal/bookings?branches=${ids.join(',')}&from=${from}&to=${addDays(from, 7)}`);
+    if (directPg) {
+      try {
+        const rows = await q(
+          `select b.id, b.branch_id, coalesce(kb.name, nb.name, '') branch, b.date, b.time, b.name, b.phone, b.guests, b.note, b.status
+           from kh_bookings b
+           left join kh_branches kb on kb.id = b.branch_id
+           left join nv_branches nb on nb.id = b.branch_id
+           where b.branch_id = any(?::int[]) and b.date between ? and ?
+           order by b.date, b.time, b.id`,
+          ids, from, to
+        );
+        return { list: rows.map(b => ({ ...b, phone: lead.has(b.branch_id) ? b.phone : '', lead: lead.has(b.branch_id) })) };
+      } catch (e) { if (e?.code !== '42P01') throw e; }
+    }
+    const d = await khCall(`/internal/bookings?branches=${ids.join(',')}&from=${from}&to=${to}`);
     return { list: d.list.map(b => ({ ...b, phone: lead.has(b.branch_id) ? b.phone : '', lead: lead.has(b.branch_id) })) };
   });
   R('POST', '/api/bookings/:id/status', async ({ user, params, body }) => {
-    staffOnly(user); const bid = int(body.branch_id, 'chi nhánh', { min: 1 });
+    staffOnly(user); const bid = int(body.branch_id, 'chi nhánh', { min: 1 }), id = int(params.id, 'booking', { min: 1 }), status = String(body.status);
     if (!(await leadBranches(user.id)).some(b => b.id === bid)) throw bad('Chỉ Leader của chi nhánh được đổi trạng thái booking', 403);
-    await khCall('/internal/booking-status', { id: int(params.id, 'booking', { min: 1 }), branch_id: bid, status: String(body.status) });
+    if (directPg) {
+      if (!BK_STATUS.includes(status)) throw bad('Trạng thái không hợp lệ');
+      try {
+        const row = await q1('update kh_bookings set status = ? where id = ? and branch_id = ? returning id', status, id, bid);
+        if (!row) throw bad('Không tìm thấy booking', 404);
+        return { ok: true };
+      } catch (e) { if (e?.code !== '42P01') throw e; }
+    }
+    await khCall('/internal/booking-status', { id, branch_id: bid, status });
     return { ok: true };
   });
 
