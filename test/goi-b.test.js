@@ -137,3 +137,15 @@ test('Đợt 2B: edgeCacheJson SWR nền chống chạy đúp trong cùng isolat
     assert.equal(c.v, 2);
   } finally { globalThis.caches = prev; }
 });
+
+test('mobile topbar luôn có nút Đăng xuất + Đổi mật khẩu khi noMore và khóa hover .clock-btn / .ev-chips', () => {
+  const core = readFileSync(new URL('../public-shared/core.js', import.meta.url), 'utf8');
+  const nv = readFileSync(new URL('../public-shared/nv.css', import.meta.url), 'utf8');
+  const style = readFileSync(new URL('../public-shared/style.css', import.meta.url), 'utf8');
+  assert.match(core, /<div class="top-act">.*id="bell".*\$\{noMore \? .*data-pw.*<button class="icon-btn" data-logout/s);
+  assert.match(nv, /button\.clock-btn:hover\s*\{[^}]*background:\s*var\(--clock-bg\)/);
+  assert.match(nv, /\.ev-chips button\.on\.sc-a,\s*\.ev-chips button\.on\.sc-a:hover/);
+  assert.match(style, /\.topbar \.top-act\s*\{/);
+  assert.match(style, /\.topbar \.icon-btn:hover\s*\{/);
+  assert.match(style, /\.tabbar button:not\(\.on\):hover\s*\{/);
+});

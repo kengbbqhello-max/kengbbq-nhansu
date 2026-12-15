@@ -162,7 +162,7 @@ export async function bootApp(cfg) {
   document.body.innerHTML = `<aside class="side">${brandHtml()}<nav aria-label="Menu chính">${items.map(link).join('')}</nav>
       ${cfg.pending ? '<a class="alert" id="pendAlert" href="#/duyet" hidden></a>' : ''}
       <div class="me">${meHtml}<div class="btns"><button class="sm" data-pw>Đổi mật khẩu</button><button class="sm" data-logout>Đăng xuất</button></div></div></aside>
-    <header class="topbar">${brandHtml()}${cfg.pending ? `<a class="icon-btn" href="#/duyet" style="margin-left:auto" aria-label="Việc chờ duyệt" id="bell" hidden>${ic('bell')}<span class="dot" id="bellCount"></span></a>` : `<button class="icon-btn" style="margin-left:auto" data-logout aria-label="Đăng xuất">${ic('x')}</button>`}</header>
+    <header class="topbar">${brandHtml()}<div class="top-act">${cfg.pending ? `<a class="icon-btn" href="#/duyet" aria-label="Việc chờ duyệt" id="bell" hidden>${ic('bell')}<span class="dot" id="bellCount"></span></a>` : ''}${noMore ? `<button class="icon-btn" data-pw aria-label="Đổi mật khẩu">${ic('key')}</button>` : ''}<button class="icon-btn" data-logout aria-label="Đăng xuất">${ic('x')}</button></div></header>
     ${cfg.branchBar || ctx.shop.lead?.length > 1 ? '<div id="branchBar" class="branch-bar"></div>' : ''}<main id="view" aria-live="polite"></main>
     <nav class="tabbar" aria-label="Menu nhanh">${tabs.map(link).join('')}${noMore ? '' : `<button type="button" data-more><span class="ic">${gi('menu')}</span><span class="lbl">Thêm</span></button>`}</nav>
     ${noMore ? '' : `<dialog class="sheet"><div style="display:flex;gap:12px;align-items:center">${meHtml}</div><nav aria-label="Toàn bộ menu">${items.map(link).join('')}</nav>
