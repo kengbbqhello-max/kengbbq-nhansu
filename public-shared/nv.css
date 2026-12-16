@@ -190,3 +190,6 @@ body.has-side .branch-bar { margin-left: var(--side); max-width: none; }
 .frees i[class*="shc"] { background: var(--sct); color: var(--sc); border: 1px solid var(--sc); }
 
 .hc-live { margin: 6px 0 2px; text-align: center; } .hc-live small { display: block; opacity: .8; font-size: .78rem; } .hc-live b { font-size: 1.5rem; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+
+.plan tfoot tr.est th.who, .plan tfoot td { border-top: 2px solid var(--brown-100); } .plan tfoot td { text-align: center; white-space: nowrap; padding: 8px 4px; } .plan tfoot td small { display: block; font-size: .72rem; opacity: .7; }
+.plan td.wk { text-align: center; white-space: nowrap; border-left: 2px solid var(--brown-100); background: var(--brand-weak); padding: 4px 8px; } .plan td.wk small { display: block; font-size: .72rem; opacity: .7; }

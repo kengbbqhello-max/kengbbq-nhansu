@@ -715,8 +715,6 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   // góp ý cho Tổng: nhân viên gửi, chỉ admin quản lý chuỗi (không gắn chi nhánh nào) mới xem
   const chainOnly = u => { if (u.role !== 'admin' || u.branch_id) throw bad('Bạn không có quyền xem góp ý', 403); };
   // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
-  R('GET', '/api/feedback/mine', ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
-    return q('select f.id, f.content, f.created_at, f.status != \'moi\' as read, b.name branch_name from feedback f join branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc', user.id).map(r => ({ ...r, read: !!r.read })); });
   // lịch sử góp ý của chính nhân viên: chỉ thấy nội dung mình gửi và đã đọc hay chưa
   R('GET', '/api/feedback/mine', ({ user }) => { if (user.role !== 'nhanvien') throw bad('Chỉ nhân viên gửi góp ý', 403);
     return q("select f.id, f.content, f.created_at, f.status <> 'moi' as read, b.name branch_name from feedback f join branches b on b.id = f.branch_id where f.user_id = ? order by f.id desc", user.id).map(r => ({ ...r, read: !!r.read })); });
