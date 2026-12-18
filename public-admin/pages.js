@@ -1,6 +1,7 @@
 // Các màn hình của web QL Nhân Sự: tổng quan, duyệt, xếp ca tuần, bảng công, bảng lương, nhân viên, ca làm, cài đặt.
 import { $, $$, api, post, esc, vnd, num, hhmm, dmy, dmyFull, today, addDays, monday, dow, monthOf, addMonth, monthLabel, initials, shc, back, REQ, REQ_ICON, PAY, payslipHtml, bankLine, qrImg, copyText,
   toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody, getPositions, invalidatePositions, invalidatePending, swrGet } from '/core.js';
+import { dayCost, shiftHours } from '/du-kien.js';
 
 const monthNav = m => `<div class="week-nav"><button data-m="-1" aria-label="Tháng trước">${back}</button><b>${monthLabel(m)}</b><button data-m="1" aria-label="Tháng sau">${ic('arrow')}</button></div>`;
 const sheetOf = (name, cols, rows) => ({ name, columns: cols.map(([label, type]) => ({ label, type })), header: cols.map(c => c[0]), rows });
@@ -84,10 +85,16 @@ export async function duyet(el) {
 let planWeek = monday(addDays(today(), 7));
 export async function xepCa(el) {
   const from = planWeek, to = addDays(from, 6), td = today();
-  const [users, shifts, rows, av, positions] = await Promise.all([api('/api/users'), api('/api/shifts'), api(`/api/roster?all=1&from=${from}&to=${to}`), api('/api/avail/all?week=' + from), getPositions()]);
+  const [users, shifts, rows, av, positions, st] = await Promise.all([api('/api/users'), api('/api/shifts'), api(`/api/roster?all=1&from=${from}&to=${to}`), api('/api/avail/all?week=' + from), getPositions(), api('/api/settings')]);
   const staff = users.filter(u => u.active), days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
   const freeOf = (uid, d) => av.items.filter(a => a.user_id === uid && a.date === d).map(a => shifts.find(s => s.id === a.shift_id)).filter(Boolean);
   const submitted = new Map(av.weeks.map(w => [w.user_id, w]));
+  // dự kiến lương theo lịch đã xếp
+  const std = Number(st.std_days) || 26, shiftsOf = (uid, d) => rows.filter(r => r.user_id === uid && r.date === d).map(r => shifts.find(s => s.id === r.shift_id)).filter(Boolean);
+  const hoursOf = sh => sh.reduce((x, s) => x + shiftHours(s), 0);
+  const est = d => staff.reduce((t, u) => { const sh = shiftsOf(u.id, d); if (sh.length) { t.people++; t.hours += hoursOf(sh); t.cost += dayCost(u, sh, std); } return t; }, { people: 0, hours: 0, cost: 0 });
+  const totals = new Map(days.map(d => [d, est(d)])), week = [...totals.values()].reduce((x, t) => x + t.cost, 0);
+  const weekOfUser = u => { const c = days.reduce((x, d) => x + dayCost(u, shiftsOf(u.id, d), std), 0), h = days.reduce((x, d) => x + hoursOf(shiftsOf(u.id, d)), 0); return c || h ? `<b>${vnd(c)}</b><small>${num(h)} giờ</small>` : '–'; };
   const cell = (u, d) => { const rs = rows.filter(r => r.user_id === u.id && r.date === d), fr = freeOf(u.id, d);
     return `<td class="cell ${d < td ? 'ro' : ''}" data-u="${u.id}" data-d="${d}">${rs.map(r => { const s = shifts.find(x => x.id === r.shift_id); return s ? `<span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span>` : ''; }).join('')}
       ${fr.length ? `<div class="frees" title="Rảnh: ${esc(fr.map(s => s.name).join(', '))}">${fr.map(s => `<i class="${shc(s.id)}">${esc(letter(s.name))}</i>`).join('')}</div>` : ''}${!rs.length && !fr.length ? `<span class="plus-ico">${d < td ? '–' : '+'}</span>` : ''}</td>`; };
@@ -95,8 +102,9 @@ export async function xepCa(el) {
   el.innerHTML = `<div class="page-head"><h1>Xếp ca tuần</h1><div class="week-nav"><button data-w="-7" aria-label="Tuần trước">${back}</button><b>${dmy(from)} – ${dmy(to)}</b><button data-w="7" aria-label="Tuần sau">${ic('arrow')}</button><button data-w="0" class="sm">Tuần sau</button></div></div>
     <div class="card"><div class="legend-row">${shifts.map(s => `<span class="chip sm on ${shc(s.id)}">${esc(s.name)}</span>`).join('')}<span class="free-key"><i>S</i> Nhân viên báo rảnh ca đó</span><span class="muted">Bấm vào ô để chọn ca. Ngày đã qua bị khóa.</span>
       <button class="sm" id="copy" style="margin-left:auto">${ic('undo')} Chép từ tuần trước</button></div>
-      <div class="plan-wrap"><table class="plan"><thead><tr><th>Nhân viên</th>${days.map(d => `<th class="${d === td ? 'tdy' : ''}">${dow(d)}<small>${dmy(d)}</small></th>`).join('')}</tr></thead>
-      <tbody>${groups.map(g => `<tr class="grp"><th colspan="8">${esc(g.p.name)}</th></tr>${g.list.map(u => `<tr><th class="who">${esc(u.name)}${submitted.has(u.id) ? '' : ' <span class="nosub" title="Chưa gửi đăng ký ca tuần này">•</span>'}</th>${days.map(d => cell(u, d)).join('')}</tr>`).join('')}`).join('')}</tbody></table></div></div>
+      <div class="plan-wrap"><table class="plan"><thead><tr><th>Nhân viên</th>${days.map(d => `<th class="${d === td ? 'tdy' : ''}">${dow(d)}<small>${dmy(d)}</small></th>`).join('')}<th>Cả tuần<small>dự kiến</small></th></tr></thead>
+      <tbody>${groups.map(g => `<tr class="grp"><th colspan="9">${esc(g.p.name)}</th></tr>${g.list.map(u => `<tr><th class="who">${esc(u.name)}${submitted.has(u.id) ? '' : ' <span class="nosub" title="Chưa gửi đăng ký ca tuần này">•</span>'}</th>${days.map(d => cell(u, d)).join('')}<td class="wk">${weekOfUser(u)}</td></tr>`).join('')}`).join('')}</tbody><tfoot><tr class="est"><th class="who">Dự kiến lương</th>${days.map(d => { const t = totals.get(d); return `<td>${t.people ? `<b>${vnd(t.cost)}</b><small>${t.people} người · ${num(t.hours)} giờ</small>` : '–'}</td>`; }).join('')}<td class="wk"><b>${vnd(week)}</b><small>cả quán</small></td></tr></tfoot></table></div>
+      <p class="muted" style="margin:10px 0 0">Dự kiến tính theo lịch đã xếp, chưa gồm phạt trễ, thưởng, trừ.</p></div>
     <div class="card"><h2>${gi('calendar')} Đăng ký ca tuần ${dmy(from)} – ${dmy(to)}</h2><p class="muted">${av.open_now ? 'Đang mở đăng ký, đóng hết Chủ nhật.' : 'Cửa đăng ký tuần này đang đóng (mở từ thứ 6 hằng tuần). Bạn có thể mở lại cho từng người.'}</p>
       <ul class="list">${staff.map(u => { const w = submitted.get(u.id); return `<li><span class="av">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><div class="muted">${w ? `Đã gửi ${new Date(w.submitted_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${w.note ? ' · “' + esc(w.note) + '”' : ''}` : 'Chưa gửi đăng ký'}</div></div>
         ${av.open_now || av.unlocked.includes(u.id) ? `<span class="badge ${w ? 'ok' : 'warn'}">${av.unlocked.includes(u.id) && !av.open_now ? 'Đã mở lại' : w ? 'Xong' : 'Chờ'}</span>` : `<button class="sm" data-unlock="${u.id}">Mở lại</button>`}</li>`; }).join('')}</ul></div>`;
@@ -110,7 +118,10 @@ export async function xepCa(el) {
     const u = staff.find(x => x.id === Number(td.dataset.u)), d = td.dataset.d, have = new Set(rows.filter(r => r.user_id === u.id && r.date === d).map(r => r.shift_id)), fr = new Set(freeOf(u.id, d).map(s => s.id)), w = submitted.get(u.id);
     const m = modal(`<h2>${esc(u.name)} · ${dow(d)} ${dmyFull(d)}</h2>${w?.note ? `<p class="muted">Ghi chú của nhân viên: “${esc(w.note)}”</p>` : ''}${w ? '' : '<p class="muted">Nhân viên này chưa gửi đăng ký ca tuần này.</p>'}
       <form id="f"><div class="checks">${shifts.map(s => `<label class="check"><input type="checkbox" value="${s.id}" ${have.has(s.id) ? 'checked' : ''}> <span><b>${esc(s.name)}</b> ${s.start}–${s.end}${fr.has(s.id) ? ' <span class="badge ok">rảnh</span>' : w ? ' <span class="badge">không đăng ký</span>' : ''}</span></label>`).join('')}</div>
-      <div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
+      <p id="est" class="muted" aria-live="polite"></p><div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
+    const preview = () => { const ids = $$('input:checked', m).map(i => Number(i.value)), mine = dayCost(u, shifts.filter(s => ids.includes(s.id)), std);
+      $('#est', m).innerHTML = `Dự kiến người này: <b>${vnd(mine)}</b> · cả ngày sẽ là <b>${vnd(totals.get(d).cost - dayCost(u, shiftsOf(u.id, d), std) + mine)}</b>`; };
+    $$('input', m).forEach(i => i.onchange = preview); preview();
     $('#f', m).onsubmit = safe(async e => { e.preventDefault(); await post('/api/roster/set', { user_id: u.id, date: d, shift_ids: $$('input:checked', m).map(i => Number(i.value)) }); m.close(); xepCa(el); });
   });
 }

@@ -62,3 +62,5 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - 2026-12-12 (đã code, CHỜ DUYỆT demo, chưa deploy): bỏ Thống kê khách (bảng cust_stats giữ lại để chép sang QL Khách Hàng); web nhân viên có mục Booking khách (chi nhánh mình, hôm nay + 7 ngày; chỉ Leader thấy số điện thoại và đổi trạng thái; cần biến KH_URL); Lịch ca và Booking tự cập nhật mỗi 60 giây.
 
 - Lịch ngày đã qua bị khóa (cả quản lý chi nhánh và tổng), kể cả khi chép tuần. Chờ duyệt demo.
+
+- 2026-12-16 (đã duyệt, deploy 2026-12-16): Xếp ca có dòng "Dự kiến lương" theo ngày (người, giờ, tiền) + tổng tuần, và xem trước trong hộp chọn ca. Tính ở trình duyệt (public-admin/du-kien.js), không đổi máy chủ.
