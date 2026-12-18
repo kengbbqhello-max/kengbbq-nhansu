@@ -1,12 +1,27 @@
 // Web QL NHÂN SỰ (trang quản trị nhân sự của chuỗi Kẻng BBQ): nạp trang theo nhu cầu.
-import { bootApp } from '/core.js';
+import { bootApp, swrPrefetch, today, addDays, monday, monthOf } from '/core.js';
 
 let pagesP, khachP;
 const pg = () => (pagesP ??= import('/pages.js'));
 const load = name => async el => (await pg())[name](el);
+const prefetchTab = a => {
+  const id = (a.getAttribute('href') || '').replace(/^#\/?/, '');
+  if (!id) return;
+  if (id === 'feedback-khach') { khachP ??= import('/khach.js'); return; }
+  pg();
+  if (id === 'tong-quan') swrPrefetch('/api/dashboard?days=7');
+  else if (id === 'duyet') swrPrefetch('/api/duyet');
+  else if (id === 'xep-ca') { const w = monday(addDays(today(), 7)); swrPrefetch('/api/users'); swrPrefetch('/api/shifts'); swrPrefetch('/api/avail/all?week=' + w); }
+  else if (id === 'bang-cong') swrPrefetch('/api/bangcong?month=' + monthOf(today()));
+  else if (id === 'bang-luong') swrPrefetch('/api/luong?month=' + monthOf(today()));
+  else if (id === 'nhan-vien') swrPrefetch('/api/users');
+  else if (id === 'gop-y') swrPrefetch('/api/feedback');
+  else if (id === 'ca') swrPrefetch('/api/shifts');
+  else if (id === 'cai-dat') swrPrefetch('/api/settings');
+};
 
 bootApp({
-  brand: 'QL NHÂN SỰ', sub: 'Quản lý nhân sự', home: 'tong-quan', pending: true, join: false, branchBar: true,
+  brand: 'QL NHÂN SỰ', sub: 'Quản lý nhân sự', home: 'tong-quan', pending: true, join: false, branchBar: true, prefetch: prefetchTab,
   tag: 'Kẻng BBQ · xếp ca, bảng công, lương và nhân viên của cả chuỗi',
   authSub: 'Dành cho quản lý nhân sự',
   bullets: [['calendar', 'Xếp ca tuần theo lịch rảnh của nhân viên'], ['table', 'Bảng công theo tháng, sửa và xuất Excel'], ['cash', 'Chốt lương cuối tháng, phiếu lương PDF/PNG']],

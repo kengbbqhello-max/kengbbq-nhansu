@@ -1,6 +1,6 @@
 // Các màn hình của web QL Nhân Sự: tổng quan, duyệt, xếp ca tuần, bảng công, bảng lương, nhân viên, ca làm, cài đặt.
 import { $, $$, api, post, esc, vnd, num, hhmm, dmy, dmyFull, today, addDays, monday, dow, monthOf, addMonth, monthLabel, initials, shc, back, REQ, REQ_ICON, PAY, payslipHtml, bankLine, qrImg, copyText,
-  toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody, getPositions, invalidatePositions, invalidatePending } from '/core.js';
+  toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody, getPositions, invalidatePositions, invalidatePending, swrGet } from '/core.js';
 
 const monthNav = m => `<div class="week-nav"><button data-m="-1" aria-label="Tháng trước">${back}</button><b>${monthLabel(m)}</b><button data-m="1" aria-label="Tháng sau">${ic('arrow')}</button></div>`;
 const sheetOf = (name, cols, rows) => ({ name, columns: cols.map(([label, type]) => ({ label, type })), header: cols.map(c => c[0]), rows });
@@ -30,11 +30,19 @@ let dashDays = 7;
 // Hiện ngay số lần trước (khóa thao tác) rồi vẽ lại bằng số mới, để khỏi ngồi chờ.
 let seq = 0;
 async function cachedFirst(el, url, paint) {
-  const key = 'swr:' + ctx.user.id + ':' + (localStorage.getItem('nv-branch') || '') + ':' + url, n = ++seq, here = location.hash, old = localStorage.getItem(key);
-  if (old) { paint(JSON.parse(old)); [...el.children].forEach(c => (c.inert = true)); el.insertAdjacentHTML('afterbegin', '<div class="notice">Đang cập nhật số liệu…</div>'); }
-  const d = await api(url); if (n !== seq || location.hash !== here) return;
-  try { localStorage.setItem(key, JSON.stringify(d)); } catch {}
-  paint(d);
+  const n = ++seq, here = location.hash;
+  await swrGet(url, {
+    freshMs: 10_000,
+    signal: ctx.signal,
+    onData(d, stale) {
+      if (n !== seq || location.hash !== here) return;
+      paint(d);
+      if (stale) {
+        [...el.children].forEach(c => (c.inert = true));
+        el.insertAdjacentHTML('afterbegin', '<div class="notice">Đang cập nhật số liệu…</div>');
+      }
+    },
+  });
 }
 export const tongQuan = el => cachedFirst(el, '/api/dashboard?days=' + dashDays, d => paintTongQuan(el, d));
 function paintTongQuan(el, d) {
@@ -301,12 +309,31 @@ export async function caiDat(el) {
   critCard($('#critCard', el));
   $('#newcode', el).onclick = safe(async () => { if (await confirmBox('Đổi mã nhóm? Mã cũ sẽ không dùng được nữa.')) { await post('/api/settings', { new_join_code: true }); caiDat(el); } });
   $('#addPos', el).onsubmit = safe(async e => { e.preventDefault(); await post('/api/positions', { name: $('#posName', el).value }); invalidatePositions(); caiDat(el); });
-  $$('[data-mv]', el).forEach(b => b.onclick = safe(async () => { const [id, dir] = b.dataset.mv.split(':'); await post(`/api/positions/${id}/move`, { dir }); invalidatePositions(); caiDat(el); }));
-  $$('[data-dp]', el).forEach(b => b.onclick = safe(async () => { if (await confirmBox('Xóa chức vụ này?')) { await post(`/api/positions/${b.dataset.dp}/delete`); invalidatePositions(); caiDat(el); } }));
-  $$('[data-rn]', el).forEach(b => b.onclick = () => {
-    const p = positions.find(x => x.id === Number(b.dataset.rn)), d = modal(`<h2>Đổi tên chức vụ</h2><form id="f"><p><input id="n" value="${esc(p.name)}" required></p><div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
-    $('#f', d).onsubmit = safe(async e => { e.preventDefault(); await post('/api/positions', { id: p.id, name: $('#n', d).value }); invalidatePositions(); d.close(); caiDat(el); });
-  });
+  const renderPos = () => {
+    const ul = $('#posList', el); if (!ul) return;
+    ul.innerHTML = positions.map((p, i) => `<li><div><b>${esc(p.name)}</b></div><div class="row-btn"><button class="sm" data-mv="${p.id}:up" ${i ? '' : 'disabled'} aria-label="Lên">${ic('up')}</button><button class="sm" data-mv="${p.id}:down" ${i < positions.length - 1 ? '' : 'disabled'} aria-label="Xuống">${ic('down')}</button><button class="sm" data-rn="${p.id}">Đổi tên</button><button class="sm danger" data-dp="${p.id}">Xóa</button></div></li>`).join('');
+    $$('[data-mv]', ul).forEach(b => b.onclick = safe(async () => {
+      const [idStr, dir] = b.dataset.mv.split(':'), id = Number(idStr);
+      const i = positions.findIndex(x => x.id === id), j = dir === 'up' ? i - 1 : i + 1;
+      if (i < 0 || j < 0 || j >= positions.length) return;
+      [positions[i], positions[j]] = [positions[j], positions[i]];
+      renderPos();
+      try {
+        await post(`/api/positions/${id}/move`, { dir });
+        invalidatePositions();
+      } catch (e) {
+        [positions[i], positions[j]] = [positions[j], positions[i]];
+        renderPos();
+        throw e;
+      }
+    }));
+    $$('[data-dp]', ul).forEach(b => b.onclick = safe(async () => { if (await confirmBox('Xóa chức vụ này?')) { await post(`/api/positions/${b.dataset.dp}/delete`); invalidatePositions(); caiDat(el); } }));
+    $$('[data-rn]', ul).forEach(b => b.onclick = () => {
+      const p = positions.find(x => x.id === Number(b.dataset.rn)), d = modal(`<h2>Đổi tên chức vụ</h2><form id="f"><p><input id="n" value="${esc(p.name)}" required></p><div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
+      $('#f', d).onsubmit = safe(async e => { e.preventDefault(); await post('/api/positions', { id: p.id, name: $('#n', d).value }); invalidatePositions(); d.close(); caiDat(el); });
+    });
+  };
+  renderPos();
 }
 
 import { danhGia as danhGiaChung, sc } from '/danhgia.js';
@@ -368,11 +395,23 @@ async function critCard(box) {
 // Góp ý của nhân viên gửi cho Tổng: chỉ admin quản lý chuỗi.
 const FB = { moi: ['Mới', 'badge accent'], daxem: ['Đã xem', 'badge'], daxuly: ['Đã xử lý', 'badge ok'] };
 export async function gopY(el) {
-  const list = await api('/api/feedback'), n = list.filter(f => f.status === 'moi').length;
+  const list = await api('/api/feedback');
   const card = f => `<div class="card"><div style="display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap"><div><b>${esc(f.name)}</b> <span class="muted">· ${esc(f.branch_name)} · ${dmyFull(new Date(new Date(f.created_at).getTime() + 7 * 3600e3).toISOString().slice(0, 10))} ${hhmm(f.created_at)}</span></div>
     <span class="${FB[f.status][1]}">${FB[f.status][0]}</span></div><p style="white-space:pre-wrap;margin:10px 0">${esc(f.content)}</p>
     <div class="row-btn">${Object.keys(FB).filter(k => k !== f.status).map(k => `<button class="sm" data-f="${f.id}" data-s="${k}">Đánh dấu ${FB[k][0].toLowerCase()}</button>`).join('')}</div></div>`;
-  el.innerHTML = `<div class="page-head"><h1>Góp ý của nhân viên</h1><span class="muted">${list.length} góp ý${n ? ' · ' + n + ' chưa xem' : ''}</span></div>
-    ${list.length ? list.map(card).join('') : '<div class="card empty">Chưa có góp ý nào.</div>'}`;
-  $$('[data-f]', el).forEach(b => b.onclick = safe(async () => { await post(`/api/feedback/${b.dataset.f}/status`, { status: b.dataset.s }); gopY(el); }));
+  const paint = () => {
+    const n = list.filter(f => f.status === 'moi').length;
+    el.innerHTML = `<div class="page-head"><h1>Góp ý của nhân viên</h1><span class="muted">${list.length} góp ý${n ? ' · ' + n + ' chưa xem' : ''}</span></div>
+      ${list.length ? list.map(card).join('') : '<div class="card empty">Chưa có góp ý nào.</div>'}`;
+    $$('[data-f]', el).forEach(b => b.onclick = safe(async () => {
+      const id = Number(b.dataset.f), next = b.dataset.s;
+      const item = list.find(x => x.id === id); if (!item) return;
+      const prev = item.status;
+      item.status = next;
+      paint();
+      try { await post(`/api/feedback/${id}/status`, { status: next }); }
+      catch (e) { item.status = prev; paint(); throw e; }
+    }));
+  };
+  paint();
 }

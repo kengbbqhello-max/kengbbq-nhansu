@@ -11,6 +11,7 @@ import { renderSVG } from 'uqr';
 import { edgeCacheJson } from './pg.js';
 import { nvSummary } from './summary.js';
 import { verifySsoWeb, ssoFail } from './sso.js';
+import { signSession, verifySession, markRevoked, cookieStr } from './session-cookie.js';
 
 
 // ---------- giờ Việt Nam ----------
@@ -97,7 +98,9 @@ export function vietQr({ bin, acc, amount, note }) {
 }
 
 // =====================================================================================
-export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock = null, site: fixedSite = 'admin', khUrl = 'https://kengbbq-khachhang.pages.dev', directPg = false } = {}) {
+export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessionSecret = '', clock = null, site: fixedSite = 'admin', khUrl = 'https://kengbbq-khachhang.pages.dev', directPg = false } = {}) {
+  const scSecret = sessionSecret || syncSecret;
+  const scScope = s => (s === 'staff' ? 'nv_staff' : 'nv_admin');
   const als = new AsyncLocalStorage(), cur = () => als.getStore().db;
   const q = (sql, ...a) => cur().all(sql, ...a);
   const q1 = (sql, ...a) => cur().get(sql, ...a);
@@ -163,9 +166,25 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
 
   // ---------- phiên đăng nhập: mỗi web một cookie riêng, chỉ nhận đúng loại tài khoản ----------
   const parseCookie = h => Object.fromEntries(String(h || '').split(';').map(s => s.trim().split('=')).filter(x => x[0]).map(([k, ...v]) => [k, v.join('=')]));
-  const userFrom = async (req, site) => {
-    const t = parseCookie(req.headers.cookie)[`sid_${site}`]; if (!t) return null;
+  const slimUser = u => ({ id: u.id, username: u.username, name: u.name, phone: u.phone || '', role: u.role, level: u.level || '', branch_id: u.branch_id ?? null, link_user: u.link_user ?? null, perms: permsOf(u) });
+  const userFrom = async (req, site, { forceDb = false, hdr = null } = {}) => {
+    const ck = parseCookie(req.headers.cookie), t = ck[`sid_${site}`], sc = ck[`sc_${site}`];
+    if (!t) return null;
+    const scope = scScope(site);
+    if (!forceDb && scSecret && sc) {
+      const cached = await verifySession(scSecret, scope, t, sc);
+      if (cached && cached.role === SITE_ROLE[site]) return cached;
+    }
     const u = await q1('select u.* from nv_sessions s join nv_users u on u.id = s.user_id where s.token = ? and u.active = 1 and u.pending = 0 and u.role = ?', t, SITE_ROLE[site]);
+    if (u && scSecret && hdr) {
+      const sv = await signSession(scSecret, scope, t, slimUser(u), 180);
+      if (sv) {
+        hdr.append('Set-Cookie', `sid_${site}=${t}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 86400}`);
+        hdr.append('Set-Cookie', cookieStr(`sc_${site}`, sv, { maxAge: 180 }));
+      }
+    } else if (!u && sc && hdr) {
+      hdr.append('Set-Cookie', cookieStr(`sc_${site}`, '', { maxAge: 0 }));
+    }
     return u ? { ...u, perms: permsOf(u) } : null;
   };
   const pub = u => ({ id: u.id, username: u.username, name: u.name, phone: u.phone, role: u.role, level: u.level || '', perms: u.perms, branch_id: u.branch_id ?? null });
@@ -293,21 +312,23 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
       allMem = m; allSnaps = sn; allCks = ck; allAdj = ad; allSet = st; allBr = br; allPos = po;
       allSent = []; allAdv = []; allPays = [];
     } else {
-      const [m, sn, ck, ad, se, av, pa, cfg] = await Promise.all([
+      const [m, sn, ck, ad, meta] = await Promise.all([
         q('select * from nv_members where user_id = any(?::int[])', uids),
         q('select * from nv_payslips where user_id = any(?::int[]) and month = ?', uids, mo),
         q('select c.*, sh.pay as shift_pay from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = any(?::int[]) and c.date between ? and ? and c.out_at is not null', uids, from, to),
         q('select * from nv_adjustments where user_id = any(?::int[]) and month = ? order by id', uids, mo),
-        q('select user_id, sent_at from nv_payslip_sent where user_id = any(?::int[]) and month = ?', uids, mo),
-        q("select user_id, coalesce(sum(amount), 0) n from nv_requests where user_id = any(?::int[]) and type = 'ung_luong' and status = 'duyet' and date between ? and ? group by user_id", uids, from, to),
-        q('select * from nv_payments where user_id = any(?::int[]) and month = ? order by id', uids, mo),
         q1(`select
+          (select coalesce(json_agg(t), '[]'::json) from (select user_id, sent_at from nv_payslip_sent where user_id = any(?::int[]) and month = ?) t) as sent,
+          (select coalesce(json_agg(t), '[]'::json) from (select user_id, coalesce(sum(amount), 0) n from nv_requests where user_id = any(?::int[]) and type = 'ung_luong' and status = 'duyet' and date between ? and ? group by user_id) t) as adv,
+          (select coalesce(json_agg(t), '[]'::json) from (select * from nv_payments where user_id = any(?::int[]) and month = ? order by id) t) as pays,
           (select coalesce(json_agg(t), '[]'::json) from (select branch_id, key, value from nv_settings) t) as settings,
           (select coalesce(json_agg(t), '[]'::json) from (select id, name from nv_branches) t) as branches,
-          (select coalesce(json_agg(t), '[]'::json) from (select id, name from nv_positions) t) as positions`),
+          (select coalesce(json_agg(t), '[]'::json) from (select id, name from nv_positions) t) as positions`,
+          uids, mo, uids, from, to, uids, mo),
       ]);
-      allMem = m; allSnaps = sn; allCks = ck; allAdj = ad; allSent = se; allAdv = av; allPays = pa;
-      allSet = cfg?.settings || []; allBr = cfg?.branches || []; allPos = cfg?.positions || [];
+      allMem = m; allSnaps = sn; allCks = ck; allAdj = ad;
+      allSent = meta?.sent || []; allAdv = (meta?.adv || []).map(a => ({ user_id: Number(a.user_id), n: Number(a.n) || 0 })); allPays = (meta?.pays || []).map(p => ({ ...p, amount: Number(p.amount) || 0 }));
+      allSet = meta?.settings || []; allBr = meta?.branches || []; allPos = meta?.positions || [];
     }
     const brMap = new Map(allBr.map(b => [b.id, b.name]));
     const posMap = new Map(allPos.map(p => [p.id, p.name]));
@@ -445,11 +466,17 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     const token = crypto.randomBytes(24).toString('hex');
     await run('insert into nv_sessions values (?, ?, ?)', token, u.id, now().toISOString());
     res.setHeader('Set-Cookie', `sid_${site}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${60 * 86400}`);
+    if (scSecret) {
+      const sv = await signSession(scSecret, scScope(site), token, slimUser(u), 180);
+      if (sv) res.setHeader('Set-Cookie', cookieStr(`sc_${site}`, sv, { maxAge: 180 }));
+    }
     return { ok: true };
   }, { open: true });
   R('POST', '/api/auth/logout', async ({ req, site }, res) => {
     const t = parseCookie(req.headers.cookie)[`sid_${site}`]; if (t) await run('delete from nv_sessions where token = ?', t);
-    res.setHeader('Set-Cookie', `sid_${site}=; HttpOnly; Path=/; Max-Age=0`); return { ok: true };
+    res.setHeader('Set-Cookie', `sid_${site}=; HttpOnly; Path=/; Max-Age=0`);
+    res.setHeader('Set-Cookie', cookieStr(`sc_${site}`, '', { maxAge: 0 }));
+    return { ok: true };
   }, { open: true });
   R('POST', '/api/auth/join', async ({ body, site }) => {
     if (site !== 'staff') throw bad('Chỉ xin vào nhóm ở web nhân viên', 403);
@@ -492,11 +519,39 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   const liveOf = async open => { const m = open && await memberOf(open.user_id, open.branch_id); if (!m || m.pay_type === 'thang') return null;
     return m.pay_type === 'gio' ? { type: 'gio', rate: m.rate } : { type: 'ca', amount: (await shiftOf(open.shift_id))?.pay || m.rate }; };
   R('GET', '/api/today', async ({ user }) => {
-    const t = now(), today = dateStr(t), brs = await staffBranches(user.id), open = await openOf(user.id) || null;
-    const shifts = await q(`select r.id roster_id, r.status, sh.id shift_id, sh.name, sh.start, sh."end", sh.branch_id, b.name branch_name from nv_roster r join nv_shifts sh on sh.id = r.shift_id join nv_branches b on b.id = sh.branch_id where r.user_id = ? and r.date = ? order by sh.start`, user.id, today);
-    const ref = open?.branch_id ?? shifts[0]?.branch_id ?? brs[0]?.id, rs = ref ? await S(ref) : BRANCH_SETTINGS;
-    return { now: t.toISOString(), date: today, shifts, multi: brs.length > 1, checkins: await q('select c.*, sh.name shift_name from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = ? and c.date = ? order by c.id', user.id, today), open,
-      gps_required: await asome(brs, async b => hasGps(await S(b.id))), radius: hasGps(rs) ? Number(rs.radius) : 0, live: await liveOf(open) };
+    const t = now(), today = dateStr(t);
+    const [brs, openRaw, shifts, checkins] = await Promise.all([
+      staffBranches(user.id),
+      q1('select c.*, sh.start sh_start, sh."end" sh_end, sh.pay sh_pay from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = ? and c.out_at is null and c.forgot = 0 order by c.id desc limit 1', user.id),
+      q(`select r.id roster_id, r.status, sh.id shift_id, sh.name, sh.start, sh."end", sh.branch_id, b.name branch_name from nv_roster r join nv_shifts sh on sh.id = r.shift_id join nv_branches b on b.id = sh.branch_id where r.user_id = ? and r.date = ? order by sh.start`, user.id, today),
+      q('select c.*, sh.name shift_name from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = ? and c.date = ? order by c.id', user.id, today),
+    ]);
+    let open = null, openShiftPay = null;
+    if (openRaw) {
+      const sh = openRaw.sh_start ? { start: openRaw.sh_start, end: openRaw.sh_end, pay: openRaw.sh_pay } : null;
+      const limit = sh ? shiftSpan(openRaw.date, sh).end + 90 * 60000 : new Date(openRaw.in_at).getTime() + 16 * 3600e3;
+      if (t.getTime() > limit) {
+        await run('update nv_checkins set forgot = 1 where id = ?', openRaw.id);
+        for (const ck of checkins) if (ck.id === openRaw.id) ck.forgot = 1;
+      } else {
+        const { sh_start, sh_end, sh_pay, ...cleanOpen } = openRaw;
+        open = cleanOpen;
+        openShiftPay = sh_pay;
+      }
+    }
+    const ref = open?.branch_id ?? shifts[0]?.branch_id ?? brs[0]?.id;
+    const setIds = [...new Set([...brs.map(b => b.id), ...(ref ? [ref] : [])])];
+    const setRows = setIds.length ? await q('select branch_id, key, value from nv_settings where branch_id = any(?::int[])', setIds) : [];
+    const setMap = new Map(setIds.map(id => [id, { ...BRANCH_SETTINGS }]));
+    for (const r of setRows) { const o = setMap.get(r.branch_id); if (o) o[r.key] = r.value; }
+    const rs = ref ? (setMap.get(ref) || BRANCH_SETTINGS) : BRANCH_SETTINGS;
+    let live = null;
+    if (open) {
+      const m = brs.find(b => b.id === open.branch_id) || await memberOf(open.user_id, open.branch_id);
+      if (m && m.pay_type !== 'thang') live = m.pay_type === 'gio' ? { type: 'gio', rate: m.rate } : { type: 'ca', amount: openShiftPay || m.rate };
+    }
+    return { now: t.toISOString(), date: today, shifts, multi: brs.length > 1, checkins, open,
+      gps_required: brs.some(b => hasGps(setMap.get(b.id) || BRANCH_SETTINGS)), radius: hasGps(rs) ? Number(rs.radius) : 0, live };
   });
   R('POST', '/api/clock', async ({ user, body }) => { const open = await openOf(user.id); return open ? await clockOut(open, body) : await clockIn(user, body); });
   R('POST', '/api/chamthay', async c => {
@@ -549,10 +604,13 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   // Lịch cả chi nhánh trong một tuần (nhân viên nào cũng xem được chi nhánh mình làm).
   R('GET', '/api/roster/week', async ({ user, query }) => {
     const from = date(query.from, 'từ ngày'), brs = await staffBranches(user.id), bid = Number(query.branch) || brs.find(b => b.is_main)?.id || brs[0]?.id;
-    if (!brs.some(b => b.id === bid)) throw bad('Bạn không thuộc chi nhánh này', 403);
-    return { branch: { id: bid, name: await branchName(bid) }, branches: brs.map(b => ({ id: b.id, name: b.name })),
-      users: await q("select u.id, u.name, coalesce(p.name, '') position from nv_members m join nv_users u on u.id = m.user_id left join nv_positions p on p.id = m.position_id where m.branch_id = ? and u.role = 'nhanvien' and u.active = 1 and u.pending = 0 order by coalesce(p.sort, 999), u.name", bid),
-      rows: await q("select r.user_id, r.date, r.shift_id from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date between ? and ? and r.status = 'duyet'", bid, from, addDays(from, 6)) };
+    const curBr = brs.find(b => b.id === bid);
+    if (!curBr) throw bad('Bạn không thuộc chi nhánh này', 403);
+    const [users, rows] = await Promise.all([
+      q("select u.id, u.name, coalesce(p.name, '') position from nv_members m join nv_users u on u.id = m.user_id left join nv_positions p on p.id = m.position_id where m.branch_id = ? and u.role = 'nhanvien' and u.active = 1 and u.pending = 0 order by coalesce(p.sort, 999), u.name", bid),
+      q("select r.user_id, r.date, r.shift_id from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date between ? and ? and r.status = 'duyet'", bid, from, addDays(from, 6)),
+    ]);
+    return { branch: { id: bid, name: curBr.name }, branches: brs.map(b => ({ id: b.id, name: b.name })), users, rows };
   });
   R('POST', '/api/roster/set', async c => {
     need(c.user, 'xepca'); const bid = await B(c), { body } = c;
@@ -601,9 +659,13 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
 
   // đăng ký ca (lịch rảnh) của nhân viên
   R('GET', '/api/avail', async ({ user, query }) => {
-    const week = weekParam(query.week), w = await q1('select * from nv_avail_week where user_id = ? and week = ?', user.id, week);
-    return { week, open: await availOpen(user.id, week), is_next: week === nextWeek(), opens_on: addDays(week, -3), closes_on: addDays(week, -1), submitted_at: w?.submitted_at || null, note: w?.note || '',
-      items: await q('select date, shift_id from nv_avail where user_id = ? and date between ? and ?', user.id, week, addDays(week, 6)) };
+    const week = weekParam(query.week);
+    const [w, open, items] = await Promise.all([
+      q1('select * from nv_avail_week where user_id = ? and week = ?', user.id, week),
+      availOpen(user.id, week),
+      q('select date, shift_id from nv_avail where user_id = ? and date between ? and ?', user.id, week, addDays(week, 6)),
+    ]);
+    return { week, open, is_next: week === nextWeek(), opens_on: addDays(week, -3), closes_on: addDays(week, -1), submitted_at: w?.submitted_at || null, note: w?.note || '', items };
   });
   R('POST', '/api/avail', async ({ user, body }) => {
     const week = weekParam(body.week);
@@ -625,10 +687,13 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
     return { ok: true, count: items.length };
   });
   R('GET', '/api/avail/all', async c => {
-    need(c.user, 'xepca'); const bid = await B(c), week = weekParam(c.query.week), ids = (await q("select user_id from nv_members where branch_id = ?", bid)).map(r => r.user_id).join(',') || '0';
-    return { week, weeks: await q(`select user_id, submitted_at, note from nv_avail_week where week = ? and user_id in (${ids})`, week),
-      items: await q(`select a.* from nv_avail a join nv_shifts sh on sh.id = a.shift_id where sh.branch_id = ? and a.date between ? and ?`, bid, week, addDays(week, 6)),
-      unlocked: (await q(`select user_id from nv_avail_unlock where week = ? and user_id in (${ids})`, week)).map(r => r.user_id), open_now: week === nextWeek() && dateStr(now()) >= addDays(week, -3) && dateStr(now()) <= addDays(week, -1) };
+    need(c.user, 'xepca'); const bid = await B(c), week = weekParam(c.query.week);
+    const [weeks, items, unlocked] = await Promise.all([
+      q('select w.user_id, w.submitted_at, w.note from nv_avail_week w join nv_members m on m.user_id = w.user_id where w.week = ? and m.branch_id = ?', week, bid),
+      q('select a.* from nv_avail a join nv_shifts sh on sh.id = a.shift_id where sh.branch_id = ? and a.date between ? and ?', bid, week, addDays(week, 6)),
+      q('select u.user_id from nv_avail_unlock u join nv_members m on m.user_id = u.user_id where u.week = ? and m.branch_id = ?', week, bid),
+    ]);
+    return { week, weeks, items, unlocked: unlocked.map(r => r.user_id), open_now: week === nextWeek() && dateStr(now()) >= addDays(week, -3) && dateStr(now()) <= addDays(week, -1) };
   });
   R('POST', '/api/avail/unlock', async c => {
     need(c.user, 'xepca'); const uid = int(c.body.user_id, 'nhân viên', { min: 1 }); await needMember(uid, await B(c));
@@ -674,8 +739,11 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   const pendingCount = async b => (await q1("select (select count(*) from nv_users u join nv_members m on m.user_id = u.id where u.pending = 1 and m.branch_id = ?) + (select count(*) from nv_requests where status = 'cho' and branch_id = ?) n", b, b)).n;
   R('GET', '/api/duyet', async c => {
     need(c.user, 'duyet'); const bid = await B(c);
-    return { joins: await q('select u.id, u.username, u.name, u.phone, u.created_at from nv_users u join nv_members m on m.user_id = u.id where u.pending = 1 and m.branch_id = ? order by u.id', bid),
-      requests: await q(`select r.*, u.name user_name, sh.name shift_name from nv_requests r join nv_users u on u.id = r.user_id left join nv_shifts sh on sh.id = r.shift_id where r.status = 'cho' and r.branch_id = ? order by r.id`, bid) };
+    const [joins, requests] = await Promise.all([
+      q('select u.id, u.username, u.name, u.phone, u.created_at from nv_users u join nv_members m on m.user_id = u.id where u.pending = 1 and m.branch_id = ? order by u.id', bid),
+      q('select r.*, u.name user_name, sh.name shift_name from nv_requests r join nv_users u on u.id = r.user_id left join nv_shifts sh on sh.id = r.shift_id where r.status = \'cho\' and r.branch_id = ? order by r.id', bid),
+    ]);
+    return { joins, requests };
   });
   R('GET', '/api/pending', async c => ({ n: can(c.user, 'duyet') && await bidOf(c.user, c.req) ? await pendingCount(await bidOf(c.user, c.req)) : 0 }));
 
@@ -714,6 +782,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
         await run('update nv_users set name = ?, phone = ?, active = ?, bank_name = ?, bank_acc = ?, bank_holder = ? where id = ?', p.name, p.phone, body.active ? 1 : 0, ...p.bank, id);
         if (body.password) { const pw = String(body.password); if (pw.length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự'); await run('update nv_users set pass = ? where id = ?', await hashPw(pw), id); await run('delete from nv_sessions where user_id = ?', id); }
         if (!body.active) await run('delete from nv_sessions where user_id = ?', id);
+        markRevoked('nv_staff', id);
       }
       return { ok: true };
     }
@@ -738,6 +807,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
       else if (body.on === false) { const m = await memberOf(uid, b); if (m?.is_main) throw bad('Không bỏ được chi nhánh chính. Hãy đổi chi nhánh chính trước.'); await run('delete from nv_members where user_id = ? and branch_id = ?', uid, b); }
       else if (!await memberOf(uid, b)) await run("insert into nv_members (user_id, branch_id, position_id, pay_type, rate, is_main) values (?, ?, (select id from nv_positions where branch_id = ? order by sort limit 1), 'ca', 0, 0)", uid, b, b);
     });
+    markRevoked('nv_staff', uid);
     return { ok: true };
   });
   R('POST', '/api/users/:id/join', async c => {
@@ -865,11 +935,56 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   R('POST', '/api/feedback/:id/status', async ({ user, params, body }) => { chainOnly(user);
     await run('update nv_feedback set status = ? where id = ?', oneOf(body.status, ['moi', 'daxem', 'daxuly'], 'trạng thái'), int(params.id, 'góp ý', { min: 1 })); return { ok: true }; });
 
-  // nhân viên xem phiếu lương quản lý đã gửi
+  // nhân viên xem phiếu lương quản lý đã gửi (batch 1 đợt theo mảng tháng, bỏ N+1 slip())
   R('GET', '/api/payslips', async ({ user }) => {
     await autoLock();
     const sent = (await q('select month, sent_at from nv_payslip_sent where user_id = ? order by month desc', user.id)).filter(r => released(r.month));
-    return await Promise.all(sent.map(async r => { const p = await slip(user, r.month); return { month: r.month, sent_at: r.sent_at, total: p.total, advance: p.advance, paid: p.paid, due: p.due }; }));
+    if (!sent.length) return [];
+    const months = sent.map(r => r.month), minMo = months.at(-1), maxMo = months[0];
+    const [mems, snaps, cks, adjs, advs, pays, setRows] = await Promise.all([
+      q('select * from nv_members where user_id = ?', user.id),
+      q('select * from nv_payslips where user_id = ? and month = any(?::text[])', user.id, months),
+      q('select c.*, sh.pay as shift_pay from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = ? and c.date between ? and ? and c.out_at is not null', user.id, minMo + '-01', maxMo + '-31'),
+      q('select * from nv_adjustments where user_id = ? and month = any(?::text[])', user.id, months),
+      q("select substr(date, 1, 7) mo, coalesce(sum(amount), 0) n from nv_requests where user_id = ? and type = 'ung_luong' and status = 'duyet' and date between ? and ? group by 1", user.id, minMo + '-01', maxMo + '-31'),
+      q('select month, coalesce(sum(amount), 0) paid from nv_payments where user_id = ? and month = any(?::text[]) group by month', user.id, months),
+      q('select branch_id, key, value from nv_settings'),
+    ]);
+    const memMap = new Map(mems.map(m => [m.branch_id, m]));
+    const snapMap = new Map(snaps.map(s => [`${s.month}:${s.branch_id}`, s]));
+    const setMap = new Map();
+    for (const r of setRows) { let o = setMap.get(r.branch_id); if (!o) { o = { ...BRANCH_SETTINGS }; setMap.set(r.branch_id, o); } o[r.key] = r.value; }
+    const ckMap = new Map();
+    for (const c of cks) { const k = `${c.date.slice(0, 7)}:${c.branch_id}`; (ckMap.get(k) || ckMap.set(k, []).get(k)).push(c); }
+    const adjMap = new Map();
+    for (const a of adjs) { const k = `${a.month}:${a.branch_id}`; (adjMap.get(k) || adjMap.set(k, []).get(k)).push(a); }
+    const advMap = new Map(advs.map(a => [a.mo, Number(a.n) || 0]));
+    const payMap = new Map(pays.map(p => [p.month, Number(p.paid) || 0]));
+    return sent.map(r => {
+      const mo = r.month;
+      const bIds = [...new Set([...mems.map(m => m.branch_id), ...snaps.filter(s => s.month === mo).map(s => s.branch_id)])];
+      let total = 0;
+      for (const b of bIds) {
+        const snap = snapMap.get(`${mo}:${b}`);
+        if (snap) { total += Number(JSON.parse(snap.data).subtotal) || 0; continue; }
+        const m = memMap.get(b); if (!m) continue;
+        const s = setMap.get(b) || BRANCH_SETTINGS, std = Number(s.std_days) || 26, fine = Number(s.late_fine) || 0;
+        const list = ckMap.get(`${mo}:${b}`) || [];
+        const days = new Set(list.map(c => c.date));
+        let base = 0, lateCount = 0;
+        for (const c of list) {
+          const h = Math.max(0, (new Date(c.out_at) - new Date(c.in_at)) / 3600e3);
+          if (c.late_min) lateCount++;
+          if (m.pay_type === 'ca') base += c.shift_pay || m.rate; else if (m.pay_type === 'gio') base += Math.round(h * m.rate);
+        }
+        if (m.pay_type === 'thang') base = Math.round(m.rate * Math.min(1, days.size / std));
+        const adj = adjMap.get(`${mo}:${b}`) || [];
+        const plus = adj.filter(a => a.kind !== 'tru').reduce((x, a) => x + a.amount, 0), minus = adj.filter(a => a.kind === 'tru').reduce((x, a) => x + a.amount, 0);
+        total += Math.max(0, base + plus - minus - lateCount * fine);
+      }
+      const advance = advMap.get(mo) || 0, paid = payMap.get(mo) || 0;
+      return { month: mo, sent_at: r.sent_at, total, advance, paid, due: total - advance - paid };
+    });
   });
   R('GET', '/api/payslips/:month', async ({ user, params }) => {
     await autoLock();
@@ -930,7 +1045,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
 
   // cài đặt của chi nhánh đang chọn
-  R('GET', '/api/settings', async c => { need(c.user, 'ca'); const bid = await B(c); return { ...await S(bid), branch_id: bid, branch_name: await branchName(bid) }; });
+  R('GET', '/api/settings', async c => { need(c.user, 'ca'); const bid = await B(c); const [s, name] = await Promise.all([S(bid), branchName(bid)]); return { ...s, branch_id: bid, branch_name: name }; });
   R('POST', '/api/settings', async c => {
     need(c.user, 'ca'); const bid = await B(c), { body } = c;
     await tx(async () => {
@@ -1036,10 +1151,14 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   });
   R('GET', '/api/eval/summary', async c => {
     const bid = await scope(c, 'danhgia'), from = date(c.query.from, 'từ ngày'), to = date(c.query.to, 'đến ngày');
-    const rows = (await q('select e.*, u.name from nv_evals e join nv_users u on u.id = e.user_id where e.branch_id = ? and e.date between ? and ? order by e.date', bid, from, to)).map(e => ({ ...evalRow(e), user_id: e.user_id, name: e.name }));
+    const [rawRows, crit] = await Promise.all([
+      q('select e.*, u.name from nv_evals e join nv_users u on u.id = e.user_id where e.branch_id = ? and e.date between ? and ? order by e.date', bid, from, to),
+      criteriaOf(bid),
+    ]);
+    const rows = rawRows.map(e => ({ ...evalRow(e), user_id: e.user_id, name: e.name }));
     const users = [...new Set(rows.map(r => r.user_id))];
     const list = users.map(id => { const mine = rows.filter(r => r.user_id === id); return { user_id: id, name: mine[0].name, position: mine.at(-1).position, ...summarize(mine) }; }).sort((a, b) => b.avg - a.avg);
-    return { criteria: (await criteriaOf(bid)).map(k => ({ name: k.name, weight: k.weight })), list, days: new Set(rows.map(r => r.date)).size };
+    return { criteria: crit.map(k => ({ name: k.name, weight: k.weight })), list, days: new Set(rows.map(r => r.date)).size };
   });
   R('GET', '/api/eval/list', async c => {
     const bid = await scope(c, 'danhgia'), uid = int(c.query.user_id, 'nhân viên', { min: 1 }); await needMember(uid, bid);
@@ -1173,22 +1292,29 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
   };
   const BK_STATUS = ['moi', 'xacnhan', 'daden', 'khongden', 'huy'];
   R('GET', '/api/bookings', async ({ user }) => {
-    staffOnly(user); const ids = (await staffBranches(user.id)).map(b => b.id), lead = new Set((await leadBranches(user.id)).map(b => b.id)), from = dateStr(now()), to = addDays(from, 7);
-    if (!ids.length) return { list: [] };
+    staffOnly(user);
+    const from = dateStr(now()), to = addDays(from, 7);
     if (directPg) {
       try {
         const rows = await q(
-          `select b.id, b.branch_id, coalesce(kb.name, nb.name, '') branch, b.date, b.time, b.name, b.phone, b.guests, b.note, b.status
-           from kh_bookings b
-           left join kh_branches kb on kb.id = b.branch_id
-           left join nv_branches nb on nb.id = b.branch_id
-           where b.branch_id = any(?::int[]) and b.date between ? and ?
-           order by b.date, b.time, b.id`,
-          ids, from, to
+          `with mb as (
+             select m.branch_id, coalesce(p.kind, '') = 'leader' as is_lead, b.name as nb_name
+             from nv_members m join nv_branches b on b.id = m.branch_id left join nv_positions p on p.id = m.position_id
+             where m.user_id = ? and b.active = 1
+           )
+           select bk.id, bk.branch_id, coalesce(kb.name, mb.nb_name, '') branch, bk.date, bk.time, bk.name,
+                  case when mb.is_lead then bk.phone else '' end as phone, bk.guests, bk.note, bk.status, mb.is_lead as lead
+           from mb join kh_bookings bk on bk.branch_id = mb.branch_id
+           left join kh_branches kb on kb.id = bk.branch_id
+           where bk.date between ? and ?
+           order by bk.date, bk.time, bk.id`,
+          user.id, from, to
         );
-        return { list: rows.map(b => ({ ...b, phone: lead.has(b.branch_id) ? b.phone : '', lead: lead.has(b.branch_id) })) };
+        return { list: rows.map(b => ({ ...b, lead: !!b.lead })) };
       } catch (e) { if (e?.code !== '42P01') throw e; }
     }
+    const brs = await staffBranches(user.id), ids = brs.map(b => b.id), lead = new Set(brs.filter(b => b.pos_kind === 'leader').map(b => b.id));
+    if (!ids.length) return { list: [] };
     const d = await khCall(`/internal/bookings?branches=${ids.join(',')}&from=${from}&to=${to}`);
     return { list: d.list.map(b => ({ ...b, phone: lead.has(b.branch_id) ? b.phone : '', lead: lead.has(b.branch_id) })) };
   });
@@ -1231,6 +1357,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
         await run('update nv_users set name = ?, branch_id = ?, active = ?, level = ?, link_user = ? where id = ?', name, bid, a.active === false ? 0 : 1, level, link, old.id);
         if (pwHash) await run('update nv_users set pass = ? where id = ?', pwHash, old.id);
         if (a.active === false || pwHash) await run('delete from nv_sessions where user_id = ?', old.id);
+        markRevoked('nv_admin', old.id);
       } else {
         if (!pwHash) throw bad('Mật khẩu tối thiểu 6 ký tự');
         await run("insert into nv_users (username, name, role, pass, branch_id, created_at, level, link_user) values (?, ?, 'admin', ?, ?, ?, ?, ?)", username, name, pwHash, bid, now().toISOString(), level, link);
@@ -1285,6 +1412,8 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
               : [await q1(uSql, ...uArgs), null, null, null];
             if (!u) throw Object.assign(new Error('Trang này chưa có tài khoản quản lý chuỗi'), { status: 403 });
             const cookie = `sid_admin=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=5184000${secure}`;
+            const scVal = scSecret ? await signSession(scSecret, 'nv_admin', token, slimUser(u), 180) : '';
+            const ssoCookies = [cookie, ...(scVal ? [cookieStr('sc_admin', scVal, { maxAge: 180, secure: url.protocol === 'https:' })] : [])];
             if (wantsHtml && assetRes?.ok && (assetRes.headers.get('content-type') || '').includes('text/html')) {
               const html = await assetRes.text();
               if (html.includes('</head>')) {
@@ -1296,10 +1425,14 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
                 const mePayload = { user: pub(user), shop: { name: cur?.name || 'Chưa có chi nhánh', bid, branches, all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS };
                 const safeJson = v => JSON.stringify(v).replace(/[<>&\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
                 const boot = `<script>history.replaceState(null,"","/");try{sessionStorage.setItem("me:v1",JSON.stringify(Object.assign(${safeJson(mePayload)},{_ssoAt:Date.now()})));}catch{}</script>`;
-                return new Response(html.replace('</head>', boot + '</head>'), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': cookie, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+                const h = new Headers({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+                for (const c of ssoCookies) h.append('Set-Cookie', c);
+                return new Response(html.replace('</head>', boot + '</head>'), { status: 200, headers: h });
               }
             }
-            return new Response(null, { status: 302, headers: { Location: '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
+            const rh = new Headers({ Location: '/', 'Cache-Control': 'no-store' });
+            for (const c of ssoCookies) rh.append('Set-Cookie', c);
+            return new Response(null, { status: 302, headers: rh });
           } catch (e) { return new Response(ssoFail(e.status ? e.message : 'Lỗi máy chủ'), { status: e.status || 500, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } }); }
         }
         if (!P.startsWith('/api/')) return assets ? assets(request) : new Response('Không tìm thấy', { status: 404 });
@@ -1312,12 +1445,21 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', clock 
           body = await readBody(request, maxBody);
           const origin = request.headers.get('origin'); if (origin && new URL(origin).host !== url.host) throw bad('Nguồn gửi không hợp lệ', 403); // chặn gửi chéo trang
         }
-        const req = { headers: Object.fromEntries(request.headers) }, user = route.r.open ? null : await userFrom(req, site);
-        if (!route.r.open && !user) throw bad('Vui lòng đăng nhập', 401);
         const hdr = new Headers(), res = { setHeader: (k, v) => hdr.append(k, v), getHeader: k => hdr.get(k) };
+        const forceDb = P === '/api/auth/me' || P === '/api/auth/password' || P === '/api/luong/me' || P === '/api/payslips' || P.startsWith('/api/payslips/');
+        const req = { headers: Object.fromEntries(request.headers) }, user = route.r.open ? null : await userFrom(req, site, { forceDb, hdr });
+        if (!route.r.open && !user) {
+          const eh = new Headers({ 'Cache-Control': 'no-store' });
+          for (const c of hdr.getSetCookie()) eh.append('Set-Cookie', c + secure);
+          return Response.json({ error: 'Vui lòng đăng nhập' }, { status: 401, headers: eh });
+        }
         const out = await route.r.fn({ req, user, body, site, query: Object.fromEntries(url.searchParams), params: route.m.groups || {} }, res);
         const h = new Headers({ 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' }); for (const c of hdr.getSetCookie()) h.append('Set-Cookie', c + secure);
-        if (out?.raw) return new Response(out.raw, { headers: { 'Content-Type': hdr.get('Content-Type'), 'Cache-Control': hdr.get('Cache-Control') } });
+        if (out?.raw) {
+          const rh = new Headers({ 'Content-Type': hdr.get('Content-Type') || 'application/octet-stream', 'Cache-Control': hdr.get('Cache-Control') || 'no-store' });
+          for (const c of hdr.getSetCookie()) rh.append('Set-Cookie', c + secure);
+          return new Response(out.raw, { headers: rh });
+        }
         return new Response(JSON.stringify(out ?? { ok: true }), { status: 200, headers: h });
       } catch (e) {
         if (e instanceof HttpError) return json(e.status, { error: e.message });

@@ -1,12 +1,26 @@
 // Web KẺNG NV (dành cho nhân viên): nạp từng màn hình theo nhu cầu để màn hình đăng nhập nhẹ tối đa.
-import { bootApp } from '/core.js';
+import { bootApp, swrPrefetch } from '/core.js';
 
 let pagesP, fbP, dgP;
 const pg = () => (pagesP ??= import('/pages.js'));
 const load = name => async el => (await pg())[name](el);
+const prefetchTab = a => {
+  const id = (a.getAttribute('href') || '').replace(/^#\/?/, '');
+  if (!id) return;
+  if (id === 'feedback-khach') { fbP ??= import('/feedback.js'); return; }
+  if (id === 'danh-gia-nhan-su') { dgP ??= import('/danhgia.js'); return; }
+  pg();
+  if (id === 'trang-chu') swrPrefetch('/api/today');
+  else if (id === 'dang-ky-ca') { swrPrefetch('/api/avail'); swrPrefetch('/api/shifts'); }
+  else if (id === 'lich-ca') swrPrefetch('/api/shifts');
+  else if (id === 'xin-duyet') swrPrefetch('/api/requests');
+  else if (id === 'danh-gia') swrPrefetch('/api/my-eval?days=30');
+  else if (id === 'booking') swrPrefetch('/api/bookings');
+  else if (id === 'gop-y') { swrPrefetch('/api/feedback/options'); swrPrefetch('/api/feedback/mine'); }
+};
 
 bootApp({
-  brand: 'KẺNG NV', sub: 'Nhân viên', home: 'trang-chu', pending: false, join: true, maxTabs: 5,
+  brand: 'KẺNG NV', sub: 'Nhân viên', home: 'trang-chu', pending: false, join: true, maxTabs: 5, prefetch: prefetchTab,
   tag: 'Kẻng BBQ · chấm công, đăng ký ca và xem lương của bạn',
   authSub: 'Dành cho nhân viên',
   bullets: [['clock', 'Chấm công một chạm trên điện thoại'], ['calendar', 'Đăng ký ca rảnh mỗi tuần'], ['cash', 'Xem lương hiện tại và phiếu lương']],
