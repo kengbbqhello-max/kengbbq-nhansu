@@ -454,7 +454,24 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
   const usernameOf = (v, phone) => { const u = String(v ?? '').trim().toLowerCase() || phone; if (!u) throw bad('Thiếu tên đăng nhập (hoặc số điện thoại)'); if (!USERNAME.test(u)) throw bad('Tên đăng nhập 3 đến 30 ký tự, chỉ gồm chữ không dấu, số, . _ -'); return u; };
 
   // đăng nhập
-  R('GET', '/api/auth/hint', ({ site }) => ({ demo, hint: demo ? (site === 'admin' ? 'Tài khoản demo: admin (tất cả chi nhánh), ql1 (Quận 1), ql2 (Quận 3) · Mật khẩu: demo1234' : 'Tài khoản demo: lan, minh, huong (làm 2 chi nhánh), ngoc, duc (Trưởng ca), thao (Leader) · Mật khẩu: demo1234. Có thể đăng nhập bằng số điện thoại, ví dụ 0901000003') : '' }), { open: true });
+  const nvHint = site => (demo ? (site === 'admin' ? 'Tài khoản demo: admin (tất cả chi nhánh), ql1 (Quận 1), ql2 (Quận 3) · Mật khẩu: demo1234' : 'Tài khoản demo: lan, minh, huong (làm 2 chi nhánh), ngoc, duc (Trưởng ca), thao (Leader) · Mật khẩu: demo1234. Có thể đăng nhập bằng số điện thoại, ví dụ 0901000003') : '');
+  const nvMe = async c => {
+    const { user } = c;
+    if (user.role === 'admin') {
+      const branches = await adminBranches(user);
+      const h = Number(c.req.headers['x-branch']);
+      const cur = user.branch_id ? branches[0] : (branches.find(b => b.id === h) || branches[0]);
+      const bid = cur?.id ?? null, s = bid ? await S(bid) : BRANCH_SETTINGS;
+      return { user: pub(user), shop: { name: cur?.name || 'Chưa có chi nhánh', bid, branches, all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS };
+    }
+    const brs = await staffBranches(user.id), main = brs.find(b => b.is_main) || brs[0];
+    const lead = brs.filter(b => b.pos_kind === 'leader').map(b => ({ id: b.id, name: b.name })).sort((a, b) => a.id - b.id);
+    const h = Number(c.req.headers['x-branch']);
+    const lead_bid = lead.length ? (lead.find(b => b.id === h) || lead[0]).id : null;
+    return { user: pub(user), shop: { name: main?.name || 'Kẻng BBQ', branches: brs.map(b => ({ id: b.id, name: b.name })), multi: brs.length > 1, lead, lead_bid }, roles: ROLES, perm_names: PERMS };
+  };
+  R('GET', '/api/auth/hint', ({ site }) => ({ demo, hint: nvHint(site) }), { open: true });
+  R('GET', '/api/auth/session', async c => (c.user ? { authenticated: true, ...(await nvMe(c)) } : { authenticated: false, user: null, demo, hint: nvHint(c.site) }), { open: true });
   R('POST', '/api/auth/login', async ({ body, site }, res) => {
     const id = str(body.username, 'tên đăng nhập hoặc số điện thoại', { max: 40 }).toLowerCase(), ph = normPhone(id);
     let u = await q1('select * from nv_users where username = ?', id);
@@ -493,21 +510,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     });
     return { ok: true };
   }, { open: true });
-  R('GET', '/api/auth/me', async c => {
-    const { user } = c;
-    if (user.role === 'admin') {
-      const branches = await adminBranches(user);
-      const h = Number(c.req.headers['x-branch']);
-      const cur = user.branch_id ? branches[0] : (branches.find(b => b.id === h) || branches[0]);
-      const bid = cur?.id ?? null, s = bid ? await S(bid) : BRANCH_SETTINGS;
-      return { user: pub(user), shop: { name: cur?.name || 'Chưa có chi nhánh', bid, branches, all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS };
-    }
-    const brs = await staffBranches(user.id), main = brs.find(b => b.is_main) || brs[0];
-    const lead = brs.filter(b => b.pos_kind === 'leader').map(b => ({ id: b.id, name: b.name })).sort((a, b) => a.id - b.id);
-    const h = Number(c.req.headers['x-branch']);
-    const lead_bid = lead.length ? (lead.find(b => b.id === h) || lead[0]).id : null;
-    return { user: pub(user), shop: { name: main?.name || 'Kẻng BBQ', branches: brs.map(b => ({ id: b.id, name: b.name })), multi: brs.length > 1, lead, lead_bid }, roles: ROLES, perm_names: PERMS };
-  });
+  R('GET', '/api/auth/me', nvMe);
   R('POST', '/api/auth/password', async ({ user, body }) => {
     if (!await checkPw(String(body.old_password ?? ''), user.pass)) throw bad('Mật khẩu hiện tại không đúng');
     const n = String(body.new_password ?? ''); if (n.length < 6) throw bad('Mật khẩu mới tối thiểu 6 ký tự');
@@ -1440,8 +1443,9 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
           const origin = request.headers.get('origin'); if (origin && new URL(origin).host !== url.host) throw bad('Nguồn gửi không hợp lệ', 403); // chặn gửi chéo trang
         }
         const hdr = new Headers(), res = { setHeader: (k, v) => hdr.append(k, v), getHeader: k => hdr.get(k) };
-        const forceDb = P === '/api/auth/me' || P === '/api/auth/password' || P === '/api/luong/me' || P === '/api/payslips' || P.startsWith('/api/payslips/');
-        const req = { headers: Object.fromEntries(request.headers) }, user = route.r.open ? null : await userFrom(req, site, { forceDb, hdr });
+        const isSession = P === '/api/auth/session' && M === 'GET';
+        const forceDb = P === '/api/auth/me' || isSession || P === '/api/auth/password' || P === '/api/luong/me' || P === '/api/payslips' || P.startsWith('/api/payslips/');
+        const req = { headers: Object.fromEntries(request.headers) }, user = (route.r.open && !isSession) ? null : await userFrom(req, site, { forceDb, hdr });
         if (!route.r.open && !user) {
           const eh = new Headers({ 'Cache-Control': 'no-store' });
           for (const c of hdr.getSetCookie()) eh.append('Set-Cookie', c + secure);

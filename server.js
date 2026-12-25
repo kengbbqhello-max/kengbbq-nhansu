@@ -363,7 +363,18 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   const usernameOf = (v, phone) => { const u = String(v ?? '').trim().toLowerCase() || phone; if (!u) throw bad('Thiếu tên đăng nhập (hoặc số điện thoại)'); if (!USERNAME.test(u)) throw bad('Tên đăng nhập 3 đến 30 ký tự, chỉ gồm chữ không dấu, số, . _ -'); return u; };
 
   // đăng nhập
-  R('GET', '/api/auth/hint', ({ site }) => ({ demo, hint: demo ? (site === 'admin' ? 'Tài khoản demo: admin (tất cả chi nhánh), ql1 (Quận 1), ql2 (Quận 3) · Mật khẩu: demo1234' : 'Tài khoản demo: lan, minh, huong (làm 2 chi nhánh), ngoc, duc (Trưởng ca), thao (Leader) · Mật khẩu: demo1234. Có thể đăng nhập bằng số điện thoại, ví dụ 0901000003') : '' }), { open: true });
+  const nvHint = site => (demo ? (site === 'admin' ? 'Tài khoản demo: admin (tất cả chi nhánh), ql1 (Quận 1), ql2 (Quận 3) · Mật khẩu: demo1234' : 'Tài khoản demo: lan, minh, huong (làm 2 chi nhánh), ngoc, duc (Trưởng ca), thao (Leader) · Mật khẩu: demo1234. Có thể đăng nhập bằng số điện thoại, ví dụ 0901000003') : '');
+  const nvMe = c => {
+    const { user } = c;
+    if (user.role === 'admin') {
+      const bid = bidOf(user, c.req), s = bid ? S(bid) : BRANCH_SETTINGS;
+      return { user: pub(user), shop: { name: bid ? branchName(bid) : 'Chưa có chi nhánh', bid, branches: adminBranches(user), all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS };
+    }
+    const brs = staffBranches(user.id), main = brs.find(b => b.is_main) || brs[0];
+    return { user: pub(user), shop: { name: main?.name || 'Kẻng BBQ', branches: brs.map(b => ({ id: b.id, name: b.name })), multi: brs.length > 1, lead: leadBranches(user.id), lead_bid: leadBid(user, c.req) }, roles: ROLES, perm_names: PERMS };
+  };
+  R('GET', '/api/auth/hint', ({ site }) => ({ demo, hint: nvHint(site) }), { open: true });
+  R('GET', '/api/auth/session', c => (c.user ? { authenticated: true, ...nvMe(c) } : { authenticated: false, user: null, demo, hint: nvHint(c.site) }), { open: true });
   R('POST', '/api/auth/login', ({ body, site }, res) => {
     const id = str(body.username, 'tên đăng nhập hoặc số điện thoại', { max: 40 }).toLowerCase(), ph = normPhone(id);
     let u = q1('select * from users where username = ?', id);
@@ -395,15 +406,7 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     });
     return { ok: true };
   }, { open: true });
-  R('GET', '/api/auth/me', c => {
-    const { user } = c;
-    if (user.role === 'admin') {
-      const bid = bidOf(user, c.req), s = bid ? S(bid) : BRANCH_SETTINGS;
-      return { user: pub(user), shop: { name: bid ? branchName(bid) : 'Chưa có chi nhánh', bid, branches: adminBranches(user), all: !user.branch_id, gps: hasGps(s), bank: !!(s.bank_bin && s.bank_acc), join_code: s.join_code, staff_url: staffUrl }, roles: ROLES, perm_names: PERMS };
-    }
-    const brs = staffBranches(user.id), main = brs.find(b => b.is_main) || brs[0];
-    return { user: pub(user), shop: { name: main?.name || 'Kẻng BBQ', branches: brs.map(b => ({ id: b.id, name: b.name })), multi: brs.length > 1, lead: leadBranches(user.id), lead_bid: leadBid(user, c.req) }, roles: ROLES, perm_names: PERMS };
-  });
+  R('GET', '/api/auth/me', nvMe);
   R('POST', '/api/auth/password', ({ user, body }) => {
     if (!checkPw(String(body.old_password ?? ''), user.pass)) throw bad('Mật khẩu hiện tại không đúng');
     const n = String(body.new_password ?? ''); if (n.length < 6) throw bad('Mật khẩu mới tối thiểu 6 ký tự');

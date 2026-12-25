@@ -230,7 +230,7 @@ export const invalidatePending = () => { pendCache = { at: 0, n: null }; pendP =
 /* cfg: { brand, sub, tag, bullets: [[icon, chữ]], join, items: [{id,label,short,icon}], tabOrder, pages: {id: fn(view)}, home, pending: true|false, onReady } */
 export async function bootApp(cfg) {
   let items = cfg.items, pageIds = new Set(items.map(i => i.id));
-  const brandHtml = () => `<a class="brand" href="#/"><img src="/logo.png" alt="Logo Kẻng BBQ"><span><b>${esc(cfg.brand)}</b><small>${esc(ctx.shop.name)} · ${esc(cfg.sub)}</small></span></a>`;
+  const brandHtml = () => `<a class="brand" href="#/"><img src="/logo.png" width="46" height="46" alt="Logo Kẻng BBQ"><span><b>${esc(cfg.brand)}</b><small>${esc(ctx.shop.name)} · ${esc(cfg.sub)}</small></span></a>`;
   let cachedMe = null;
   try { cachedMe = JSON.parse(sessionStorage.getItem('me:v1') || 'null'); } catch {}
   const nvBr = localStorage.getItem('nv-branch');
@@ -240,16 +240,25 @@ export async function bootApp(cfg) {
     cachedMe = cleanMe;
     try { sessionStorage.setItem('me:v1', JSON.stringify(cleanMe)); } catch {}
   }
-  const freshP = skipMe ? null : api('/api/auth/me').then(d => { try { sessionStorage.setItem('me:v1', JSON.stringify(d)); } catch {} return d; });
+  const freshP = skipMe ? null : api('/api/auth/session').then(d => {
+    if (d?.authenticated) { const { authenticated, ...clean } = d; try { sessionStorage.setItem('me:v1', JSON.stringify(clean)); } catch {} return clean; }
+    return d;
+  });
   let me = cachedMe;
   if (!me) {
-    try { me = await freshP; } catch { return renderAuth(cfg, (await api('/api/auth/hint').catch(() => ({}))).hint); }
+    try {
+      const r = await freshP;
+      if (!r?.user) return renderAuth(cfg, r?.hint);
+      me = r;
+    } catch { return renderAuth(cfg, (await api('/api/auth/hint').catch(() => ({}))).hint); }
   } else if (freshP) {
-    freshP.then(d => { if (d.user?.id !== me.user?.id || d.user?.role !== me.user?.role || d.shop?.bid !== me.shop?.bid || d.shop?.lead_bid !== me.shop?.lead_bid) location.reload(); })
-      .catch(e => {
-        if (e?.status === 401) { clearAllClientCache(); location.reload(); }
-        else toast('Mất kết nối tạm thời, đang giữ phiên hiện tại', true);
-      });
+    freshP.then(d => {
+      if (!d?.user) { clearAllClientCache(); location.reload(); return; }
+      if (d.user?.id !== me.user?.id || d.user?.role !== me.user?.role || d.shop?.bid !== me.shop?.bid || d.shop?.lead_bid !== me.shop?.lead_bid) location.reload();
+    }).catch(e => {
+      if (e?.status === 401) { clearAllClientCache(); location.reload(); }
+      else toast('Mất kết nối tạm thời, đang giữ phiên hiện tại', true);
+    });
   }
   Object.assign(ctx, { user: me.user, shop: me.shop, roles: me.roles });
   setSwrUser(me.user?.id);
@@ -340,7 +349,7 @@ function renderAuth(cfg, hint) {
   clearAllClientCache(); // đăng xuất thì bỏ số đã nhớ
   const code = new URLSearchParams(location.search).get('join') || '';
   document.body.className = 'auth';
-  document.body.innerHTML = `<section class="auth-hero"><img src="/logo.png" alt="Logo Kẻng BBQ — Hệ thống lẩu nướng"><div class="name">${esc(cfg.brand)}</div>
+  document.body.innerHTML = `<section class="auth-hero"><img src="/logo.png" width="46" height="46" alt="Logo Kẻng BBQ — Hệ thống lẩu nướng"><div class="name">${esc(cfg.brand)}</div>
     <div class="sub">${esc(cfg.tag)}</div><ul>${cfg.bullets.map(([i, t]) => `<li>${gi(i)} ${esc(t)}</li>`).join('')}</ul></section>
     <section class="auth-pane"><div style="width:min(400px,100%)">
     <form class="card" id="f" style="padding:30px"><h1>Đăng nhập</h1><p class="muted" style="margin-top:0">${esc(cfg.authSub)}</p>
