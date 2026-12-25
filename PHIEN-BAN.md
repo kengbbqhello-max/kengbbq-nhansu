@@ -64,3 +64,5 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - Lịch ngày đã qua bị khóa (cả quản lý chi nhánh và tổng), kể cả khi chép tuần. Chờ duyệt demo.
 
 - 2026-12-16 (đã duyệt, deploy 2026-12-16): Xếp ca có dòng "Dự kiến lương" theo ngày (người, giờ, tiền) + tổng tuần, và xem trước trong hộp chọn ca. Tính ở trình duyệt (public-admin/du-kien.js), không đổi máy chủ.
+
+- 2026-12-25 (đã duyệt, deploy 2026-12-25): Booking trên web nhân viên có bộ lọc chi nhánh (Tất cả / từng chi nhánh, kèm số booking) cho người làm nhiều chi nhánh.

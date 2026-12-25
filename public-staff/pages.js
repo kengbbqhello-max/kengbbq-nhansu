@@ -175,6 +175,7 @@ export async function gopY(el) {
 
 // ---------- booking khách của chi nhánh mình: hôm nay và 7 ngày tới; Leader được đổi trạng thái ----------
 const BK = { moi: ['Mới', 'warn'], xacnhan: ['Đã xác nhận', 'accent'], daden: ['Đã đến', 'ok'], khongden: ['Không đến', 'bad'], huy: ['Đã hủy', ''] };
+let bkBranch = 0; // 0 = mọi chi nhánh; giữ lại khi trang tự làm mới
 export async function booking(el) {
   const { list } = await api('/api/bookings');
   const row = b => `<li><div style="flex:1;min-width:0"><b>${esc(b.time)} · ${esc(b.name)} · ${b.guests} khách</b>
@@ -182,8 +183,12 @@ export async function booking(el) {
       ${b.lead ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${['xacnhan', 'daden', 'khongden', 'huy'].filter(s => s !== b.status).map(s => `<button class="sm" data-bk="${b.id}" data-br="${b.branch_id}" data-st="${s}">${BK[s][0]}</button>`).join('')}</div>` : ''}</div>
     <span class="badge ${BK[b.status]?.[1] || ''}">${BK[b.status]?.[0] || esc(b.status)}</span></li>`;
   const paint = () => {
-    const days = [...new Set(list.map(b => b.date))];
-    el.innerHTML = `<div class="page-head"><h1>Booking khách</h1></div>` + (days.map(d => `<div class="card"><h2>${gi('calendar')} ${d === today() ? 'Hôm nay' : dow(d)} ${dmy(d)}</h2><ul class="list">${list.filter(b => b.date === d).map(row).join('')}</ul></div>`).join('') || '<div class="card empty">Chưa có booking nào trong 7 ngày tới.</div>');
+    const brs = ctx.shop.branches || [];
+    if (bkBranch && !brs.some(b => b.id === bkBranch)) bkBranch = 0;
+    const shown = bkBranch ? list.filter(b => b.branch_id === bkBranch) : list, days = [...new Set(shown.map(b => b.date))];
+    const filter = brs.length > 1 ? `<div class="tabs tabs-br"><button data-fb="0" class="${bkBranch ? '' : 'on'}">Tất cả</button>${brs.map(b => `<button data-fb="${b.id}" class="${b.id === bkBranch ? 'on' : ''}">${esc(shortBr(b.name))} <small>${list.filter(x => x.branch_id === b.id).length}</small></button>`).join('')}</div>` : '';
+    el.innerHTML = `<div class="page-head"><h1>Booking khách</h1></div>${filter}` + (days.map(d => `<div class="card"><h2>${gi('calendar')} ${d === today() ? 'Hôm nay' : dow(d)} ${dmy(d)}</h2><ul class="list">${shown.filter(b => b.date === d).map(row).join('')}</ul></div>`).join('') || '<div class="card empty">Chưa có booking nào trong 7 ngày tới.</div>');
+    $$('[data-fb]', el).forEach(b => b.onclick = () => { bkBranch = Number(b.dataset.fb); paint(); });
     $$('[data-bk]', el).forEach(btn => btn.onclick = safe(async () => {
       const id = Number(btn.dataset.bk), br = Number(btn.dataset.br), next = btn.dataset.st;
       const item = list.find(x => x.id === id); if (!item) return;
