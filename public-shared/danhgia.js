@@ -16,12 +16,12 @@ export async function danhGia(el, importTab = null) {
 
 async function evDay(box, redraw) {
   const [d, positions] = await Promise.all([api('/api/eval/day?date=' + evDate), getPositions()]), crit = d.criteria;
-  const full = Object.fromEntries(crit.map(k => [k.id, 100])), total = s => Math.round(crit.reduce((x, k) => x + k.weight * (s[k.id] ?? 100), 0)) / 100;
-  const rows = d.rows.map(r => ({ ...r, on: true, open: false, saved: !!r.eval, scores: { ...full, ...(r.eval?.scores || {}) } })), others = [...d.others];
+  const zero = Object.fromEntries(crit.map(k => [k.id, 0])), full = Object.fromEntries(crit.map(k => [k.id, 100])), total = s => Math.round(crit.reduce((x, k) => x + k.weight * (s[k.id] ?? 0), 0)) / 100; // điểm mặc định 0, người chấm cho từng mục
+  const rows = d.rows.map(r => ({ ...r, on: true, open: false, saved: !!r.eval, scores: { ...zero, ...(r.eval?.scores || {}) } })), others = [...d.others];
   if (!crit.length) return (box.innerHTML = '<div class="card empty">Chi nhánh chưa có tiêu chí đánh giá. Tạo ở Cài đặt.</div>');
   const draw = () => {
     box.innerHTML = `<div class="card ev-bar"><div class="week-nav"><button data-d="-1" aria-label="Ngày trước">${back}</button><input type="date" id="evd" value="${evDate}" max="${today()}" style="width:auto"><button data-d="1" aria-label="Ngày sau" ${evDate >= today() ? 'disabled' : ''}>${ic('arrow')}</button></div>
-        <span class="muted">${rows.length ? `${rows.length} nhân viên đi làm hoặc đã chấm` : 'Ngày này chưa có ai đi làm hoặc đã được chấm.'} Mặc định chấm 100% cho tất cả, bạn chỉ chỉnh chỗ khác.</span></div>
+        <span class="muted">${rows.length ? `${rows.length} nhân viên đi làm hoặc đã chấm` : 'Ngày này chưa có ai đi làm hoặc đã được chấm.'} Điểm mặc định là 0, bấm Chi tiết để cho điểm từng mục (hoặc "Tất cả 100%"). Bỏ tick để bỏ người khỏi ngày này.</span></div>
       ${rows.map((r, i) => `<div class="card ev-card ${r.on ? '' : 'off'}"><div class="ev-head"><label class="check"><input type="checkbox" data-on="${i}" ${r.on ? 'checked' : ''}> <b>${esc(r.name)}</b></label>
         <input class="ev-pos" data-pos="${i}" list="evpos" value="${esc(r.position)}" aria-label="Vị trí hôm nay" placeholder="Vị trí"><span class="ev-total ${sc(total(r.scores))}">${fmt(total(r.scores))}</span>${r.saved ? '<span class="badge ok">Đã lưu</span>' : ''}<button type="button" class="sm" data-open="${i}">${r.open ? 'Thu gọn' : 'Chi tiết'}</button></div>
         ${r.open ? `<div class="ev-crits">${crit.map(k => `<div class="ev-crit"><span>${esc(k.name)} <small>${k.weight}%</small></span><div class="ev-chips">${SC.map(v => `<button type="button" class="${r.scores[k.id] === v ? 'on ' + sc(v) : ''}" data-i="${i}" data-k="${k.id}" data-v="${v}">${v}</button>`).join('')}</div></div>`).join('')}<button type="button" class="sm" data-all="${i}">Tất cả 100%</button></div>` : ''}</div>`).join('')}
@@ -35,8 +35,10 @@ async function evDay(box, redraw) {
     $$('[data-open]', box).forEach(b => b.onclick = () => { rows[+b.dataset.open].open = !rows[+b.dataset.open].open; draw(); });
     $$('[data-v]', box).forEach(b => b.onclick = () => { rows[+b.dataset.i].scores[b.dataset.k] = Number(b.dataset.v); draw(); });
     $$('[data-all]', box).forEach(b => b.onclick = () => { rows[+b.dataset.all].scores = { ...full }; draw(); });
-    $('#addWho', box)?.addEventListener('change', e => { const o = others.findIndex(x => x.user_id === Number(e.target.value)); if (o < 0) return; const [u] = others.splice(o, 1); rows.push({ user_id: u.user_id, name: u.name, position: u.position, eval: null, on: true, open: true, saved: false, scores: { ...full } }); draw(); });
+    $('#addWho', box)?.addEventListener('change', e => { const o = others.findIndex(x => x.user_id === Number(e.target.value)); if (o < 0) return; const [u] = others.splice(o, 1); rows.push({ user_id: u.user_id, name: u.name, position: u.position, eval: null, on: true, open: true, saved: false, scores: { ...zero } }); draw(); });
     $('#saveEv', box).onclick = safe(async () => {
+      const zeros = rows.filter(r => r.on && !r.saved && total(r.scores) === 0);
+      if (zeros.length && !await confirmBox(`${zeros.map(r => r.name).join(', ')} đang 0 điểm. Vẫn lưu?`)) return;
       const gone = rows.filter(r => !r.on && r.saved);
       if (gone.length && !await confirmBox(`Bỏ đánh giá đã lưu của ${gone.map(r => r.name).join(', ')} trong ngày này?`)) return;
       const items = [...rows.filter(r => r.on).map(r => ({ user_id: r.user_id, position: r.position, scores: r.scores })), ...gone.map(r => ({ user_id: r.user_id, remove: true }))];

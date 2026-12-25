@@ -790,9 +790,6 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     return { count: rows.length, avg: avgOf(rows, r => r.total), criteria: Object.entries(by).map(([name, v]) => ({ name, avg: Math.round(v.reduce((x, n) => x + n, 0) / v.length * 100) / 100 })) };
   }
   R('GET', '/api/eval/criteria', c => { need(c.user, 'danhgia'); return criteriaOf(B(c)); });
-  const leaderSet = (c, bid, d) => { // người Leader được chấm: có ca hoặc đã chấm công trong ngày, cộng chính mình
-    const ids = new Set([...q('select user_id from checkins where branch_id = ? and date = ?', bid, d), ...q("select r.user_id from roster r join shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, d)].map(x => x.user_id));
-    if (c.user.link_user && memberOf(c.user.link_user, bid)) ids.add(c.user.link_user); return ids; };
   const notLeader = u => { if (isLeaderAdmin(u)) throw bad('Leader không có quyền này', 403); };
   R('POST', '/api/eval/criteria', c => {
     notLeader(c.user); need(c.user, 'danhgia'); const bid = B(c), list = (Array.isArray(c.body.criteria) ? c.body.criteria : []).map(x => ({ id: Number(x.id) || 0, name: str(x.name, 'tên tiêu chí', { max: 80 }), weight: int(x.weight, 'tỷ trọng', { max: 100 }) }));
@@ -809,10 +806,10 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   R('GET', '/api/eval/day', c => {
     const bid = scope(c, 'danhgia'), d = date(c.query.date), mem = membersOf(bid);
     const worked = new Set([...q('select user_id from checkins where branch_id = ? and date = ?', bid, d), ...q("select r.user_id from roster r join shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, d)].map(r => r.user_id));
-    const lead = isLeaderAdmin(c.user), allow = lead ? leaderSet(c, bid, d) : null; if (lead) for (const id of allow) worked.add(id);
+    if (isLeaderAdmin(c.user) && c.user.link_user && memberOf(c.user.link_user, bid)) worked.add(c.user.link_user); // Leader luôn thấy chính mình
     const ev = new Map(q('select * from evals where branch_id = ? and date = ?', bid, d).map(e => [e.user_id, e]));
     const row = u => { const e = ev.get(u.id), sc = e ? JSON.parse(e.scores) : null; return { user_id: u.id, name: u.name, position: e?.position ?? posName(u.position_id), eval: e ? { total: e.total, scores: Object.fromEntries(sc.map(s => [s.id, s.score])) } : null }; };
-    return { criteria: criteriaOf(bid), rows: mem.filter(u => lead ? allow.has(u.id) : (worked.has(u.id) || ev.has(u.id))).map(row), others: lead ? [] : mem.filter(u => u.active && !worked.has(u.id) && !ev.has(u.id)).map(u => ({ user_id: u.id, name: u.name, position: posName(u.position_id) })) };
+    return { criteria: criteriaOf(bid), rows: mem.filter(u => worked.has(u.id) || ev.has(u.id)).map(row), others: mem.filter(u => u.active && !worked.has(u.id) && !ev.has(u.id)).map(u => ({ user_id: u.id, name: u.name, position: posName(u.position_id) })) };
   });
   R('POST', '/api/eval/save', c => {
     const bid = scope(c, 'danhgia'), d = date(c.body.date), items = Array.isArray(c.body.items) ? c.body.items : [], crit = criteriaOf(bid);
@@ -821,7 +818,6 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     let saved = 0;
     tx(() => { for (const it of items) {
       const uid = int(it.user_id, 'nhân viên', { min: 1 }), m = needMember(uid, bid);
-      if (isLeaderAdmin(c.user) && !(leaderSet(c, bid, d)).has(uid)) throw bad('Leader chỉ chấm điểm người có ca trong ngày này hoặc chính mình', 403);
       if (it.remove) { run('delete from evals where user_id = ? and branch_id = ? and date = ?', uid, bid, d); continue; }
       const sc = crit.map(k => { const v = Number(it.scores?.[k.id]); if (!SCORES.includes(v)) throw bad(`Điểm "${k.name}" phải là 0, 25, 50, 75 hoặc 100`); return { id: k.id, name: k.name, weight: k.weight, score: v }; });
       run('insert or replace into evals (user_id, branch_id, date, position, scores, total, created_by, created_at) values (?,?,?,?,?,?,?,?)', uid, bid, d, str(it.position, 'vị trí', { max: 40, req: false }) || posName(m.position_id), JSON.stringify(sc), evalTotal(sc), c.user.id, now().toISOString()); saved++;

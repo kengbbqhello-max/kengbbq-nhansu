@@ -22,7 +22,8 @@ async function boot() {
   return { client, close: () => { for (const s of Object.values(servers)) { s.closeAllConnections(); s.close(); } db.close(); } };
 }
 
-test('vai Leader của QL Nhân Sự: không lương, không xếp ca, không bảng công; chỉ xem và đánh giá người có ca (và chính mình)', async () => {
+const row0 = (r, id) => r.user_id === id;
+test('vai Leader của QL Nhân Sự: không lương, không xếp ca, không bảng công; chỉ xem và đánh giá, được thêm và bỏ người trong ngày hôm đó', async () => {
   const { client, close } = await boot(), web = await client('admin'), admin = await client('admin', 'admin'), ql1 = await client('admin', 'ql1');
   const sync = (account, secret = SECRET) => web.raw('POST', '/internal/sync', { branches: [], account }, { 'x-sync-secret': secret });
   assert.equal((await sync({ username: 'ld1', name: 'Leader Q1', password: 'abcdef', branch_id: null, role: 'leader' })).status, 400);                // Leader phải có chi nhánh
@@ -46,12 +47,15 @@ test('vai Leader của QL Nhân Sự: không lương, không xếp ca, không b�
   assert.notEqual((await ql1.get('/api/dashboard?days=7')).data.cost, null);
   // đánh giá: chỉ người có ca trong ngày + chính mình
   const day = (await ld.get('/api/eval/day?date=' + d)).data, crit = day.criteria, ids = day.rows.map(r => r.user_id);
-  assert.equal(day.others.length, 0); assert.ok(crit.length > 0);
+  assert.ok(day.others.length > 0); assert.ok(crit.length > 0);                                                                   // người chưa có ca hôm nay nằm ở danh sách để thêm
   const thao = (await ql1.get('/api/users')).data.find(u => u.username === 'thao').id; assert.ok(ids.includes(thao));                                 // chính mình luôn có trong danh sách
   const scores = Object.fromEntries(crit.map(k => [k.id, 75]));
   assert.equal((await ld.post('/api/eval/save', { date: d, items: [{ user_id: thao, scores }] })).data.saved, 1);                                    // tự chấm bản thân
-  const adminDay = (await admin.get('/api/eval/day?date=' + d)).data, outsider = adminDay.others[0]?.user_id;
-  if (outsider) assert.equal((await ld.post('/api/eval/save', { date: d, items: [{ user_id: outsider, scores }] })).status, 403);                  // không có ca hôm nay
+  const outsider = day.others[0].user_id;                                                                                                            // Leader thêm một người không có ca vào ngày hôm nay, rồi bỏ ra
+  assert.equal((await ld.post('/api/eval/save', { date: d, items: [{ user_id: outsider, scores }] })).data.saved, 1);
+  assert.ok((await ld.get('/api/eval/day?date=' + d)).data.rows.some(r => row0(r, outsider)));
+  assert.equal((await ld.post('/api/eval/save', { date: d, items: [{ user_id: outsider, remove: true }] })).status, 200);
+  assert.ok(!(await ld.get('/api/eval/day?date=' + d)).data.rows.some(r => row0(r, outsider)));
   assert.equal((await ld.post('/api/eval/criteria', { criteria: crit })).status, 403);                                                               // không sửa tiêu chí
   assert.equal((await ld.post('/api/eval/import', { rows: [] })).status, 403);                                                                       // không nhập Excel
   assert.equal((await ld.get(`/api/eval/summary?from=${d}&to=${d}`)).status, 200);

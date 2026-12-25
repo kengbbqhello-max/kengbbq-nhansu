@@ -1077,9 +1077,6 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     return { count: rows.length, avg: avgOf(rows, r => r.total), criteria: Object.entries(by).map(([name, v]) => ({ name, avg: Math.round(v.reduce((x, n) => x + n, 0) / v.length * 100) / 100 })) };
   }
   R('GET', '/api/eval/criteria', async c => { need(c.user, 'danhgia'); return await criteriaOf(await B(c)); });
-  const leaderSet = async (c, bid, d) => { // người Leader được chấm: có ca hoặc đã chấm công trong ngày, cộng chính mình
-    const ids = new Set([...await q('select user_id from nv_checkins where branch_id = ? and date = ?', bid, d), ...await q("select r.user_id from nv_roster r join nv_shifts sh on sh.id = r.shift_id where sh.branch_id = ? and r.date = ? and r.status = 'duyet'", bid, d)].map(x => x.user_id));
-    if (c.user.link_user && await memberOf(c.user.link_user, bid)) ids.add(c.user.link_user); return ids; };
   const notLeader = u => { if (isLeaderAdmin(u)) throw bad('Leader không có quyền này', 403); };
   R('POST', '/api/eval/criteria', async c => {
     notLeader(c.user); need(c.user, 'danhgia'); const bid = await B(c), list = (Array.isArray(c.body.criteria) ? c.body.criteria : []).map(x => ({ id: Number(x.id) || 0, name: str(x.name, 'tên tiêu chí', { max: 80 }), weight: int(x.weight, 'tỷ trọng', { max: 100 }) }));
@@ -1092,7 +1089,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     });
     return { ok: true };
   });
-  // Danh sách chấm trong một ngày: 1 đợt song song, bỏ N+1 posName() và bỏ gọi trùng leaderSet().
+  // Danh sách chấm trong một ngày: 1 đợt song song, bỏ N+1 posName().
   R('GET', '/api/eval/day', async c => {
     const bid = await scope(c, 'danhgia'), d = date(c.query.date), lead = isLeaderAdmin(c.user);
     const [mem, cks, rost, evals, criteria, posList, selfMem] = await Promise.all([
@@ -1111,19 +1108,17 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     const row = u => { const e = ev.get(u.id), sc = e ? JSON.parse(e.scores) : null; return { user_id: u.id, name: u.name, position: e?.position ?? (posMap.get(u.position_id) || ''), eval: e ? { total: e.total, scores: Object.fromEntries(sc.map(s => [s.id, s.score])) } : null }; };
     return {
       criteria,
-      rows: mem.filter(u => lead ? worked.has(u.id) : (worked.has(u.id) || ev.has(u.id))).map(row),
-      others: lead ? [] : mem.filter(u => u.active && !worked.has(u.id) && !ev.has(u.id)).map(u => ({ user_id: u.id, name: u.name, position: posMap.get(u.position_id) || '' })),
+      rows: mem.filter(u => worked.has(u.id) || ev.has(u.id)).map(row),
+      others: mem.filter(u => u.active && !worked.has(u.id) && !ev.has(u.id)).map(u => ({ user_id: u.id, name: u.name, position: posMap.get(u.position_id) || '' })),
     };
   });
   R('POST', '/api/eval/save', async c => {
     const bid = await scope(c, 'danhgia'), d = date(c.body.date), items = Array.isArray(c.body.items) ? c.body.items : [];
     if (d > dateStr(now())) throw bad('Chưa chấm được cho ngày chưa tới');
-    const isLead = isLeaderAdmin(c.user);
-    const [crit, mems, posList, allow] = await Promise.all([
+    const [crit, mems, posList] = await Promise.all([
       criteriaOf(bid),
       q('select user_id, position_id from nv_members where branch_id = ?', bid),
       q('select id, name from nv_positions where branch_id = ?', bid),
-      isLead ? leaderSet(c, bid, d) : Promise.resolve(null),
     ]);
     if (!crit.length || crit.reduce((x, k) => x + k.weight, 0) !== 100) throw bad('Tiêu chí đánh giá của chi nhánh chưa đủ 100%. Hãy chỉnh trong Cài đặt.');
     const memMap = new Map(mems.map(m => [m.user_id, m]));
@@ -1132,7 +1127,6 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     for (const it of items) {
       const uid = int(it.user_id, 'nhân viên', { min: 1 }), m = memMap.get(uid);
       if (!m) throw bad('Nhân viên không thuộc chi nhánh này', 404);
-      if (isLead && !allow.has(uid)) throw bad('Leader chỉ chấm điểm người có ca trong ngày này hoặc chính mình', 403);
       if (it.remove) { delIds.push(uid); continue; }
       const sc = crit.map(k => { const v = Number(it.scores?.[k.id]); if (!SCORES.includes(v)) throw bad(`Điểm "${k.name}" phải là 0, 25, 50, 75 hoặc 100`); return { id: k.id, name: k.name, weight: k.weight, score: v }; });
       upU.push(uid); upPos.push(str(it.position, 'vị trí', { max: 40, req: false }) || posMap.get(m.position_id) || ''); upSc.push(JSON.stringify(sc)); upTot.push(evalTotal(sc));

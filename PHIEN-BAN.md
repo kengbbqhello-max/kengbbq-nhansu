@@ -66,3 +66,5 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - 2026-12-16 (đã duyệt, deploy 2026-12-16): Xếp ca có dòng "Dự kiến lương" theo ngày (người, giờ, tiền) + tổng tuần, và xem trước trong hộp chọn ca. Tính ở trình duyệt (public-admin/du-kien.js), không đổi máy chủ.
 
 - 2026-12-25 (đã duyệt, deploy 2026-12-25): Booking trên web nhân viên có bộ lọc chi nhánh (Tất cả / từng chi nhánh, kèm số booking) cho người làm nhiều chi nhánh.
+
+- 2026-12-25 (CHỜ DUYỆT demo, chưa deploy): Đánh giá nhân sự: điểm mặc định 0 (nhắc khi lưu người còn 0 điểm); Leader của QL Nhân Sự được thêm/bỏ người bất kỳ trong ngày (không còn giới hạn người có ca). Sửa ở src/cloud/app.js và server.js.
