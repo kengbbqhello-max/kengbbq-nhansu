@@ -2,11 +2,42 @@
 import { $, $$, api, post, esc, vnd, num, hhmm, dmy, dmyFull, today, addDays, monday, dow, monthOf, shc, back, REQ, REQ_ICON, statusBadge, payslipHtml, bankLine,
   toast, safe, modal, ic, gi, ctx, evalBody, bindEvalBody } from '/core.js';
 
-const device = (() => { let d = localStorage.getItem('nv-device'); if (!d) { d = crypto.randomUUID(); localStorage.setItem('nv-device', d); } return d; })();
-const getPos = () => new Promise(ok => {
-  if (!navigator.geolocation) return ok({});
-  navigator.geolocation.getCurrentPosition(p => ok({ lat: p.coords.latitude, lng: p.coords.longitude }), () => ok({}), { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 });
-});
+const makeId = () => {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  if (globalThis.crypto?.getRandomValues) return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+};
+const device = (() => {
+  try {
+    let d = localStorage.getItem('nv-device');
+    if (!d) { d = makeId(); localStorage.setItem('nv-device', d); }
+    return d;
+  } catch { return makeId(); }
+})();
+const geoOnce = (geo, opts) => new Promise((ok, fail) => geo.getCurrentPosition(p => ok({ lat: p.coords.latitude, lng: p.coords.longitude }), fail, opts));
+export async function getPos(geo = navigator.geolocation) {
+  if (!geo) return { _gpsErr: { code: 0, message: 'unsupported' } };
+  try {
+    return await geoOnce(geo, { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 });
+  } catch (e1) {
+    if (e1?.code === 1) return { _gpsErr: e1 }; // bị từ chối quyền: không chờ thêm
+    try {
+      return await geoOnce(geo, { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }); // Android trong nhà: fallback sang định vị Wi-Fi/mạng
+    } catch (e2) {
+      return { _gpsErr: e2 || e1 };
+    }
+  }
+}
+export function gpsErrMsg(err) {
+  if (!err) return 'Chưa lấy được vị trí. Hãy bật định vị (GPS) cho trình duyệt rồi thử lại.';
+  if (err.code === 0) return 'Trình duyệt này không hỗ trợ định vị (GPS). Hãy mở bằng Chrome hoặc Safari.';
+  if (err.code === 1) {
+    if (/permissions policy/i.test(String(err.message || ''))) return 'Trang đang giữ bản cũ chặn định vị. Hãy tải lại trang rồi chấm công lại.';
+    return 'Trình duyệt đang chặn quyền định vị (GPS). Hãy vào Cài đặt trình duyệt → Quyền vị trí → Cho phép, rồi thử lại.';
+  }
+  if (err.code === 3) return 'Lấy vị trí quá chậm. Hãy bật Định vị (GPS) trên điện thoại hoặc đứng gần cửa rồi thử lại.';
+  return 'Chưa xác định được vị trí. Hãy bật Định vị (GPS) của điện thoại rồi thử lại.';
+}
 const shortBr = n => String(n || '').replace(/^Kẻng BBQ /, '');
 const monthName = m => `${m.slice(5)}/${m.slice(0, 4)}`;
 
@@ -19,7 +50,7 @@ export async function trangChu(el) {
   try { old = JSON.parse(sessionStorage.getItem(key) || 'null'); } catch {}
   if (old && old[0]?.date === today()) paintHome(el, mo, old, true); // số của hôm khác thì không hiện
   const data = await Promise.all([api('/api/today'), api('/api/luong/me?month=' + mo), api('/api/payslips')]);
-  if (n !== seq || !['', '#/trang-chu'].includes(location.hash)) return;
+  if (n !== seq || !['', '#', '#/', '#/trang-chu'].includes(location.hash.split('?')[0])) return;
   try { sessionStorage.setItem(key, JSON.stringify(data)); } catch {}
   paintHome(el, mo, data, false);
 }
@@ -45,13 +76,23 @@ function paintHome(el, mo, [t, pay, slips], stale) {
     <div class="card"><h2>${gi('receipt')} Phiếu lương</h2>${slips.length ? `<ul class="list">${slips.map(s => `<li class="click" data-slip="${s.month}"><span>${gi('receipt')}</span><div><b>Tháng ${monthName(s.month)}</b><div class="muted">Tổng ${vnd(s.total)} · còn nhận ${vnd(s.due)}</div></div>${ic('arrow')}</li>`).join('')}</ul>` : '<p class="muted">Quản lý sẽ gửi phiếu lương cho bạn sau khi chốt tháng.</p>'}</div>`;
   clearInterval(tick); tick = setInterval(() => { const c = $('#clock'); if (!c) return clearInterval(tick); c.textContent = clock(); const l = $('#live'); if (l) l.textContent = vnd(liveNow()); }, 1000);
   $('#go').onclick = safe(async () => {
-    const b = $('#go'); b.disabled = true;
+    const b = $('#go'), lbl = b?.querySelector('span'), origText = lbl?.textContent || '';
+    b.disabled = true;
     try {
+      if (t.gps_required && lbl) lbl.textContent = 'Đang lấy vị trí…';
       const pos = t.gps_required ? await getPos() : {};
-      const r = await post('/api/clock', { ...pos, device });
+      if (lbl) lbl.textContent = 'Đang chấm công…';
+      const payload = Number.isFinite(pos.lat) && Number.isFinite(pos.lng) ? { lat: pos.lat, lng: pos.lng, device } : { device };
+      let r;
+      try {
+        r = await post('/api/clock', payload);
+      } catch (e) {
+        if (pos._gpsErr && e?.status === 400 && /vị trí|GPS/i.test(String(e.message || ''))) throw new Error(gpsErrMsg(pos._gpsErr));
+        throw e;
+      }
       toast(r.action === 'in' ? `Đã chấm vào${r.shift ? ' · ' + r.shift : ''}${r.late_min ? ` · trễ ${r.late_min} phút` : ''}${r.suspect ? ' · máy này vừa chấm cho người khác, quản lý sẽ kiểm tra' : ''}` : 'Đã chấm ra. Cảm ơn bạn!');
       clearInterval(tick); trangChu(el);
-    } finally { b.disabled = false; }
+    } finally { if (lbl) lbl.textContent = origText; b.disabled = false; }
   });
   $$('[data-slip]', el).forEach(li => li.onclick = safe(async () => {
     const p = await api('/api/payslips/' + li.dataset.slip);

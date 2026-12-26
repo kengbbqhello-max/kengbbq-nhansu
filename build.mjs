@@ -19,7 +19,7 @@ const jsFiles = rootFiles.filter(f => f.endsWith('.js'));
 const cssFiles = rootFiles.filter(f => f.endsWith('.css'));
 const htmlFiles = rootFiles.filter(f => f.endsWith('.html'));
 
-const contents = new Map(jsFiles.map(f => [f, transformSync(readFileSync(join('dist', f), 'utf8'), { loader: 'js', minify: true, target: 'es2022' }).code]));
+const contents = new Map(jsFiles.map(f => [f, transformSync(readFileSync(join('dist', f), 'utf8'), { loader: 'js', minify: true, target: 'es2020' }).code]));
 const applyMap = (text, map) => {
   let out = text;
   for (const [oldUrl, newUrl] of map) {
@@ -105,14 +105,42 @@ for (const { url, css } of cssBundles.values()) verifyText(url, css);
 for (const f of jsFiles) verifyText(finalMap.get('/' + f), finalContents.get(f));
 
 const project = { admin: 'kengbbq-nhansu', staff: 'kengbbq-nv' }[mode];
-const buildHash = hash8([...writtenAssets].sort().join('|'));
+const headersText = `/*
+  X-Robots-Tag: noindex, nofollow
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=()
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+/vendor/*
+  Cache-Control: public, max-age=2592000
+/img/*
+  Cache-Control: public, max-age=2592000
+/logo.png
+  Cache-Control: public, max-age=2592000
+/icon-*.png
+  Cache-Control: public, max-age=2592000
+/apple-touch-icon.png
+  Cache-Control: public, max-age=2592000
+/sw.js
+  Cache-Control: no-cache
+/*.html
+  Cache-Control: public, max-age=0, must-revalidate
+/
+  Cache-Control: public, max-age=0, must-revalidate
+`;
+const htmlDigest = htmlFiles.sort().map(f => f + ':' + hash8(readFileSync(join('dist', f)))).join('|');
+const buildHash = hash8([...writtenAssets].sort().join('|') + '\n' + htmlDigest + '\n' + headersText);
 const precache = ['/', '/logo.png', '/fonts/plus-jakarta-sans-vietnamese-wght-normal.woff2', '/fonts/plus-jakarta-sans-latin-wght-normal.woff2', finalMap.get('/app.js'), finalMap.get('/core.js'), finalMap.get('/icons.js'), ...[...cssBundles.values()].map(x => x.url)].filter(Boolean);
-writeFileSync('dist/sw.js', `const PFX='keng-${mode}-',C=PFX+'${buildHash}',P=${JSON.stringify(precache)};
-self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>c.addAll(P)).then(()=>self.skipWaiting()));});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith(PFX)&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
+writeFileSync('dist/sw.js', `const PFX='keng-${mode}-',C=PFX+'v2-${buildHash}',P=${JSON.stringify(precache)};
+self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>Promise.all(P.map(u=>c.add(u==='/'?new Request(u,{cache:'no-cache'}):u)))).then(()=>self.skipWaiting()));});
+self.addEventListener('activate',e=>{e.waitUntil((async()=>{const ks=await caches.keys(),stale=ks.filter(k=>k.startsWith(PFX)&&k!==C),hadGeoBug=stale.some(k=>!k.startsWith(PFX+'v2-'));await Promise.all(stale.map(k=>caches.delete(k)));await self.clients.claim();if(hadGeoBug){for(const cl of await self.clients.matchAll({type:'window'})){if(new URL(cl.url).pathname==='/')cl.navigate?.(cl.url).catch(()=>{});}}})());});
 self.addEventListener('fetch',e=>{const r=e.request;if(r.method!=='GET')return;const u=new URL(r.url);if(u.origin!==location.origin)return;const p=u.pathname;if(p.startsWith('/api/')||p.startsWith('/internal/')||p==='/sso'||p==='/sw.js')return;
 if(p.startsWith('/assets/')||p.startsWith('/fonts/')){e.respondWith(caches.match(r).then(c=>c||fetch(r).then(res=>{if(res.ok&&res.type==='basic'){const cp=res.clone();caches.open(C).then(ca=>ca.put(r,cp));}return res;})));return;}
-if(r.mode==='navigate'){e.respondWith(caches.open(C).then(async ca=>{const hit=await ca.match(r),net=fetch(r,{cache:'no-cache'}).then(res=>{if(res.ok&&res.type==='basic'&&!res.redirected)ca.put(r,res.clone());return res;}).catch(()=>hit);return hit||net;}));}});
+if(r.mode==='navigate'){e.respondWith(caches.open(C).then(async ca=>{try{const res=await fetch(r.url,{cache:'no-cache'});if(res.ok&&res.type==='basic'&&!res.redirected)ca.put(r.url,res.clone());return res;}catch{return (await ca.match(r.url))||(await ca.match('/'))||Response.error();}}));}});
 `);
 
 writeFileSync('dist/robots.txt', 'User-agent: *\nDisallow: /\n');
@@ -136,31 +164,5 @@ STAFF_URL = "https://kengbbq-nv.pages.dev"
 binding = "HYPERDRIVE"
 id = "070088671a13463d8c348a61fa56b50b"
 `);
-writeFileSync('dist/_headers', `/*
-  X-Robots-Tag: noindex, nofollow
-  X-Content-Type-Options: nosniff
-  X-Frame-Options: DENY
-  Referrer-Policy: no-referrer
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
-/assets/*
-  Cache-Control: public, max-age=31536000, immutable
-/fonts/*
-  Cache-Control: public, max-age=31536000, immutable
-/vendor/*
-  Cache-Control: public, max-age=2592000
-/img/*
-  Cache-Control: public, max-age=2592000
-/logo.png
-  Cache-Control: public, max-age=2592000
-/icon-*.png
-  Cache-Control: public, max-age=2592000
-/apple-touch-icon.png
-  Cache-Control: public, max-age=2592000
-/sw.js
-  Cache-Control: no-cache
-/*.html
-  Cache-Control: public, max-age=0, must-revalidate
-/
-  Cache-Control: public, max-age=0, must-revalidate
-`);
+writeFileSync('dist/_headers', headersText);
 console.log('Đã dựng dist cho', mode, '(' + writtenAssets.size + ' assets đã minify & hash + sw.js + robots.txt)');

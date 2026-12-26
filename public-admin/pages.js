@@ -318,7 +318,19 @@ export async function caiDat(el) {
       <ul class="list" id="posList">${positions.map((p, i) => `<li><div><b>${esc(p.name)}</b></div><div class="row-btn"><button class="sm" data-mv="${p.id}:up" ${i ? '' : 'disabled'} aria-label="Lên">${ic('up')}</button><button class="sm" data-mv="${p.id}:down" ${i < positions.length - 1 ? '' : 'disabled'} aria-label="Xuống">${ic('down')}</button><button class="sm" data-rn="${p.id}">Đổi tên</button><button class="sm danger" data-dp="${p.id}">Xóa</button></div></li>`).join('')}</ul>
       <form id="addPos" class="row"><input id="posName" placeholder="Tên chức vụ mới, ví dụ Pha chế" required><button class="primary">${ic('plus')} Thêm chức vụ</button></form></div>
     <div class="card"><h2>${gi('qr')} Mã nhóm</h2><p>Mã hiện tại: <b style="letter-spacing:.1em">${esc(s.join_code)}</b></p><p class="muted">Nhân viên mới nhập mã này (hoặc quét QR ở mục Nhân viên) để xin vào nhóm. Đổi mã khi muốn chặn mã cũ.</p><button id="newcode">Đổi mã nhóm</button></div><div id="critCard"></div>`;
-  $('#here', el).onclick = () => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => { $('#site_lat', el).value = p.coords.latitude.toFixed(6); $('#site_lng', el).value = p.coords.longitude.toFixed(6); toast('Đã lấy vị trí, nhớ bấm Lưu'); }, () => toast('Không lấy được vị trí. Hãy cho phép định vị cho trình duyệt.', true), { enableHighAccuracy: true, timeout: 10000 }) : toast('Máy này không hỗ trợ định vị', true);
+  $('#here', el).onclick = safe(async () => {
+    if (!navigator.geolocation) return toast('Máy này không hỗ trợ định vị', true);
+    const once = opts => new Promise((ok, fail) => navigator.geolocation.getCurrentPosition(ok, fail, opts));
+    let p;
+    try {
+      p = await once({ enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 });
+    } catch (e1) {
+      if (e1?.code === 1) throw new Error(/permissions policy/i.test(String(e1.message || '')) ? 'Trang đang giữ bản cũ chặn định vị. Hãy tải lại trang rồi thử lại.' : 'Không lấy được vị trí. Hãy cho phép định vị cho trình duyệt.');
+      try { p = await once({ enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }); }
+      catch { throw new Error('Không lấy được vị trí. Hãy bật định vị (GPS) trên máy rồi thử lại.'); }
+    }
+    $('#site_lat', el).value = p.coords.latitude.toFixed(6); $('#site_lng', el).value = p.coords.longitude.toFixed(6); toast('Đã lấy vị trí, nhớ bấm Lưu');
+  });
   $('#save', el).onclick = safe(async () => {
     const body = {}; for (const k of ['site_lat', 'site_lng', 'radius', 'early_limit', 'grace', 'late_fine', 'std_days', 'bank_bin', 'bank_acc', 'bank_name']) body[k] = $('#' + k, el).value;
     await post('/api/settings', body); toast('Đã lưu cài đặt');
