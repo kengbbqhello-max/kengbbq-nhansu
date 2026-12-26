@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp, dateStr } from '../src/cloud/app.js';
+import { clearRevokeCache, syncRevocations } from '../src/cloud/session-cookie.js';
 import { createCloudApp } from './cloud-env.js';
 
 test('Cụm 2 Nhân Sự: sc_admin/sc_staff giảm 1 DB query & GET /api/luong/me luôn đọc bank_* mới từ DB', async () => {
@@ -51,6 +52,35 @@ test('Cụm 2 Nhân Sự: sc_admin/sc_staff giảm 1 DB query & GET /api/luong/m
     // 3. Tampered sc_staff tự fallback DB
     const rTamper = await staffApp.handle(new Request('https://nv.test/api/shifts', { headers: { Cookie: `${sidC}; sc_staff=fake.sig` } }), { db: countedDb });
     assert.equal(rTamper.status, 200);
+
+    // 4. Thu hồi phiên xuyên isolate / xuyên web (admin khóa nhân viên ở kengbbq-nhansu -> kengbbq-nv chặn ngay)
+    await pg.exec('create table if not exists app_session_revokes (scope text not null, user_id int not null default 0, revoked_at bigint not null, primary key (scope, user_id))');
+    const adminApp = createApp({ site: 'admin', syncSecret: 'sec-nv-perf', sessionSecret: 'sec-nv-perf' });
+    const admLogin = await adminApp.handle(new Request('https://ns.test/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'ql1', password: 'demo1234' }),
+    }), { db: rawDb });
+    const admSid = admLogin.headers.getSetCookie().find(c => c.startsWith('sid_admin='))?.split(';')[0];
+    const lanRow = await rawDb.get("select u.id, m.position_id from nv_users u join nv_members m on m.user_id = u.id where u.username = 'lan' and m.branch_id = 1");
+    const banRes = await adminApp.handle(new Request('https://ns.test/api/users', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: admSid },
+      body: JSON.stringify({ id: lanRow.id, name: 'Nguyễn Thị Lan', phone: '0901000003', position_id: lanRow.position_id, pay_type: 'ca', rate: 150000, active: false }),
+    }), { db: rawDb });
+    assert.equal(banRes.status, 200);
+    // Mô phỏng isolate hoàn toàn khác (RAM trống)
+    clearRevokeCache();
+    // Mọi request ghi (POST) phải kiểm tra DB -> chặn 401 ngay lập tức dù sc_staff còn hạn!
+    const postRevoked = await staffApp.handle(new Request('https://nv.test/api/avail', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: `${sidC}; ${scC}` },
+      body: JSON.stringify({ week: '2026-12-28', items: [] }),
+    }), { db: rawDb });
+    assert.equal(postRevoked.status, 401, 'POST sau khi bị khóa ở app khác phải bị chặn 401 ngay lập tức');
+    // Đồng bộ app_session_revokes (mô phỏng chu kỳ sync <= 10s trên Worker khác) -> GET cũng chặn 401!
+    await syncRevocations(rawDb, 'nv_staff', { force: true });
+    const getRevoked = await staffApp.handle(new Request('https://nv.test/api/today', {
+      headers: { Cookie: `${sidC}; ${scC}` },
+    }), { db: rawDb });
+    assert.equal(getRevoked.status, 401, 'GET sau khi sync app_session_revokes phải bị chặn 401');
   } finally {
     await db.close();
   }

@@ -11,7 +11,7 @@ import { renderSVG } from 'uqr';
 import { edgeCacheJson } from './pg.js';
 import { nvSummary } from './summary.js';
 import { verifySsoWeb, ssoFail } from './sso.js';
-import { signSession, verifySession, markRevoked, cookieStr } from './session-cookie.js';
+import { signSession, verifySession, persistRevoke, syncRevocations, cookieStr } from './session-cookie.js';
 
 
 // ---------- giờ Việt Nam ----------
@@ -176,6 +176,8 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     if (!t) return null;
     const scope = scScope(site);
     if (!forceDb && scSecret && sc) {
+      const st = als.getStore();
+      await syncRevocations(cur(), scope, { request: st?.request, waitUntil: st?.waitUntil });
       const cached = await verifySession(scSecret, scope, t, sc);
       if (cached && cached.role === SITE_ROLE[site]) return cached;
     }
@@ -298,15 +300,15 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
   const releaseDate = mo => addMonth(mo, 1) + '-04', deadlineDate = mo => addMonth(mo, 1) + '-03', released = mo => dateStr(now()) >= releaseDate(mo);
   const isLocked = async (b, mo) => { await autoLock(); return (await q1('select state from nv_locks where branch_id = ? and month = ?', b, mo))?.state === 'locked'; };
   const assertOpen = async (b, mo) => { if (await isLocked(b, mo)) throw bad(`Tháng ${mo.slice(5)}/${mo.slice(0, 4)} của chi nhánh này đã chốt lương. Hãy mở chốt ở Bảng lương nếu cần sửa.`, 409); };
-  // Batch tính phiếu lương cho nhiều nhân viên cùng lúc (gộp CTE cấu hình, hỗ trợ singleBranch/preloaded cho dashboard & lockBranch).
-  async function batchSlips(users, mo, { bid = null, fullFn = () => true, singleBranch = false, includeLabels = true, preloaded = null } = {}) {
+  // Batch tính phiếu lương cho nhiều nhân viên cùng lúc (gộp CTE cấu hình, hỗ trợ singleBranch/preloaded/ignoreSnaps cho dashboard & lockBranch).
+  async function batchSlips(users, mo, { bid = null, fullFn = () => true, singleBranch = false, includeLabels = true, preloaded = null, ignoreSnaps = false } = {}) {
     if (!users.length) return new Map();
     const uids = users.map(u => u.id), from = mo + '-01', to = mo + '-31';
     let allMem, allSnaps, allCks, allAdj, allSent, allAdv, allPays, allSet, allBr, allPos;
     if (singleBranch && bid !== null) {
       const [m, sn, ck, ad, st, br, po] = await Promise.all([
         preloaded?.allMem ? Promise.resolve(preloaded.allMem) : q('select * from nv_members where user_id = any(?::int[]) and branch_id = ?', uids, bid),
-        preloaded?.allSnaps ? Promise.resolve(preloaded.allSnaps) : q('select * from nv_payslips where user_id = any(?::int[]) and branch_id = ? and month = ?', uids, bid, mo),
+        ignoreSnaps ? Promise.resolve([]) : (preloaded?.allSnaps ? Promise.resolve(preloaded.allSnaps) : q('select * from nv_payslips where user_id = any(?::int[]) and branch_id = ? and month = ?', uids, bid, mo)),
         preloaded?.allCks ? Promise.resolve(preloaded.allCks) : q('select c.*, sh.pay as shift_pay from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = any(?::int[]) and c.branch_id = ? and c.date between ? and ? and c.out_at is not null', uids, bid, from, to),
         preloaded?.allAdj ? Promise.resolve(preloaded.allAdj) : q('select * from nv_adjustments where user_id = any(?::int[]) and branch_id = ? and month = ? order by id', uids, bid, mo),
         preloaded?.allSet ? Promise.resolve(preloaded.allSet) : q('select branch_id, key, value from nv_settings where branch_id = ?', bid),
@@ -318,7 +320,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     } else {
       const [m, sn, ck, ad, meta] = await Promise.all([
         q('select * from nv_members where user_id = any(?::int[])', uids),
-        q('select * from nv_payslips where user_id = any(?::int[]) and month = ?', uids, mo),
+        ignoreSnaps ? Promise.resolve([]) : q('select * from nv_payslips where user_id = any(?::int[]) and month = ?', uids, mo),
         q('select c.*, sh.pay as shift_pay from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = any(?::int[]) and c.date between ? and ? and c.out_at is not null', uids, from, to),
         q('select * from nv_adjustments where user_id = any(?::int[]) and month = ? order by id', uids, mo),
         q1(`select
@@ -395,7 +397,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     order by coalesce((select sort from nv_positions where id = m.position_id), 999), u.name`, b);
   async function lockBranch(b, mo) {
     const users = await membersOf(b, mo);
-    const slips = await batchSlips(users, mo, { bid: b, fullFn: () => false, singleBranch: true, includeLabels: true });
+    const slips = await batchSlips(users, mo, { bid: b, fullFn: () => false, singleBranch: true, includeLabels: true, ignoreSnaps: true });
     const ts = now().toISOString();
     const uids = [], datas = [];
     for (const u of users) {
@@ -494,7 +496,11 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     return { ok: true };
   }, { open: true });
   R('POST', '/api/auth/logout', async ({ req, site }, res) => {
-    const t = parseCookie(req.headers.cookie)[`sid_${site}`]; if (t) await run('delete from nv_sessions where token = ?', t);
+    const t = parseCookie(req.headers.cookie)[`sid_${site}`];
+    if (t) {
+      const row = await q1('delete from nv_sessions where token = ? returning user_id', t);
+      if (row?.user_id) await persistRevoke(cur(), scScope(site), row.user_id);
+    }
     res.setHeader('Set-Cookie', `sid_${site}=; HttpOnly; Path=/; Max-Age=0`);
     res.setHeader('Set-Cookie', cookieStr(`sc_${site}`, '', { maxAge: 0 }));
     return { ok: true };
@@ -515,10 +521,18 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     return { ok: true };
   }, { open: true });
   R('GET', '/api/auth/me', nvMe);
-  R('POST', '/api/auth/password', async ({ user, body }) => {
+  R('POST', '/api/auth/password', async ({ req, user, body, site }, res) => {
     if (!await checkPw(String(body.old_password ?? ''), user.pass)) throw bad('Mật khẩu hiện tại không đúng');
     const n = String(body.new_password ?? ''); if (n.length < 6) throw bad('Mật khẩu mới tối thiểu 6 ký tự');
-    await run('update nv_users set pass = ? where id = ?', await hashPw(n), user.id); return { ok: true };
+    const curTok = parseCookie(req.headers.cookie)[`sid_${site}`];
+    await run('update nv_users set pass = ? where id = ?', await hashPw(n), user.id);
+    if (curTok) await run('delete from nv_sessions where user_id = ? and token <> ?', user.id, curTok);
+    await persistRevoke(cur(), scScope(site), user.id);
+    if (scSecret && curTok) {
+      const sv = await signSession(scSecret, scScope(site), curTok, slimUser(user), 180);
+      if (sv) res.setHeader('Set-Cookie', cookieStr(`sc_${site}`, sv, { maxAge: 180 }));
+    }
+    return { ok: true };
   });
 
   // chấm công của tôi
@@ -646,15 +660,15 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     const shMap = new Map(shList.map(s => [s.id, s]));
     const uids = [...new Set(srcRows.map(r => r.user_id))];
     const toEnd = addDays(to, 6);
-    const otherRows = await q("select r.user_id, r.date, sh.branch_id, sh.start, sh.\"end\", sh.name, b.name bname from nv_roster r join nv_shifts sh on sh.id = r.shift_id join nv_branches b on b.id = sh.branch_id where r.user_id = any(?::int[]) and r.date between ? and ? and r.status = 'duyet' and sh.branch_id <> ?", uids, to, toEnd, bid);
-    const otherByUD = new Map();
-    for (const o of otherRows) { const k = `${o.user_id}:${o.date}`; (otherByUD.get(k) || otherByUD.set(k, []).get(k)).push(o); }
+    const otherRows = await q("select r.user_id, r.date, sh.branch_id, sh.start, sh.\"end\" from nv_roster r join nv_shifts sh on sh.id = r.shift_id where r.user_id = any(?::int[]) and r.date between ? and ? and r.status = 'duyet' and sh.branch_id <> ?", uids, addDays(to, -1), addDays(toEnd, 1), bid);
+    const otherSpansByU = new Map();
+    for (const o of otherRows) { (otherSpansByU.get(o.user_id) || otherSpansByU.set(o.user_id, []).get(o.user_id)).push(shiftSpan(o.date, o)); }
     const insU = [], insD = [], insS = []; let skipped = 0;
     for (const r of srcRows) {
       const d = addDays(r.date, delta), sh = shMap.get(r.shift_id);
       if (d < td || !sh) { skipped++; continue; }
-      const sSpan = shiftSpan(d, sh), others = otherByUD.get(`${r.user_id}:${d}`) || [];
-      if (others.some(o => { const oSpan = shiftSpan(d, o); return sSpan.start < oSpan.end && oSpan.start < sSpan.end; })) { skipped++; continue; }
+      const sSpan = shiftSpan(d, sh), others = otherSpansByU.get(r.user_id) || [];
+      if (others.some(oSpan => sSpan.start < oSpan.end && oSpan.start < sSpan.end)) { skipped++; continue; }
       insU.push(r.user_id); insD.push(d); insS.push(r.shift_id);
     }
     let n = 0;
@@ -797,8 +811,8 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
         await run('update nv_users set name = ?, phone = ?, active = ?, bank_name = ?, bank_acc = ?, bank_holder = ? where id = ?', p.name, p.phone, body.active ? 1 : 0, ...p.bank, id);
         if (body.password) { const pw = String(body.password); if (pw.length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự'); await run('update nv_users set pass = ? where id = ?', await hashPw(pw), id); await run('delete from nv_sessions where user_id = ?', id); }
         if (!body.active) await run('delete from nv_sessions where user_id = ?', id);
-        markRevoked('nv_staff', id);
       }
+      await persistRevoke(cur(), 'nv_staff', id);
       return { ok: true };
     }
     const p = prof(), username = usernameOf(body.username, p.phone);
@@ -822,7 +836,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
       else if (body.on === false) { const m = await memberOf(uid, b); if (m?.is_main) throw bad('Không bỏ được chi nhánh chính. Hãy đổi chi nhánh chính trước.'); await run('delete from nv_members where user_id = ? and branch_id = ?', uid, b); }
       else if (!await memberOf(uid, b)) await run("insert into nv_members (user_id, branch_id, position_id, pay_type, rate, is_main) values (?, ?, (select id from nv_positions where branch_id = ? order by sort limit 1), 'ca', 0, 0)", uid, b, b);
     });
-    markRevoked('nv_staff', uid);
+    await persistRevoke(cur(), 'nv_staff', uid);
     return { ok: true };
   });
   R('POST', '/api/users/:id/join', async c => {
@@ -1138,25 +1152,27 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     if (!crit.length || crit.reduce((x, k) => x + k.weight, 0) !== 100) throw bad('Tiêu chí đánh giá của chi nhánh chưa đủ 100%. Hãy chỉnh trong Cài đặt.');
     const memMap = new Map(mems.map(m => [m.user_id, m]));
     const posMap = new Map(posList.map(p => [p.id, p.name]));
-    const delIds = [], upU = [], upPos = [], upSc = [], upTot = [];
+    const delSet = new Set(), upMap = new Map();
     for (const it of items) {
       const uid = int(it.user_id, 'nhân viên', { min: 1 }), m = memMap.get(uid);
       if (!m) throw bad('Nhân viên không thuộc chi nhánh này', 404);
-      if (it.remove) { delIds.push(uid); continue; }
+      if (it.remove) { upMap.delete(uid); delSet.add(uid); continue; }
       const sc = crit.map(k => { const v = Number(it.scores?.[k.id]); if (!SCORES.includes(v)) throw bad(`Điểm "${k.name}" phải là 0, 25, 50, 75 hoặc 100`); return { id: k.id, name: k.name, weight: k.weight, score: v }; });
-      upU.push(uid); upPos.push(str(it.position, 'vị trí', { max: 40, req: false }) || posMap.get(m.position_id) || ''); upSc.push(JSON.stringify(sc)); upTot.push(evalTotal(sc));
+      delSet.delete(uid);
+      upMap.set(uid, { pos: str(it.position, 'vị trí', { max: 40, req: false }) || posMap.get(m.position_id) || '', sc: JSON.stringify(sc), tot: evalTotal(sc) });
     }
+    const delIds = [...delSet], upEntries = [...upMap.entries()];
     const ts = now().toISOString();
     await tx(async () => {
       if (delIds.length) await run('delete from nv_evals where branch_id = ? and date = ? and user_id = any(?::int[])', bid, d, delIds);
-      if (upU.length) {
+      if (upEntries.length) {
         await run(`insert into nv_evals (user_id, branch_id, date, position, scores, total, created_by, created_at)
           select u.uid, ?, ?, u.pos, u.sc, u.tot, ?, ? from unnest(?::int[], ?::text[], ?::text[], ?::double precision[]) as u(uid, pos, sc, tot)
           on conflict (user_id, branch_id, date) do update set position = excluded.position, scores = excluded.scores, total = excluded.total, created_by = excluded.created_by, created_at = excluded.created_at`,
-          bid, d, c.user.id, ts, upU, upPos, upSc, upTot);
+          bid, d, c.user.id, ts, upEntries.map(([uid]) => uid), upEntries.map(([, v]) => v.pos), upEntries.map(([, v]) => v.sc), upEntries.map(([, v]) => v.tot));
       }
     });
-    return { saved: upU.length };
+    return { saved: upEntries.length };
   });
   R('GET', '/api/eval/summary', async c => {
     const bid = await scope(c, 'danhgia'), from = date(c.query.from, 'từ ngày'), to = date(c.query.to, 'đến ngày');
@@ -1351,6 +1367,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
       const username = str(a.username, 'tên đăng nhập', { max: 30 }).toLowerCase(); if (!USERNAME.test(username)) throw bad('Tên đăng nhập 3 đến 30 ký tự, chỉ gồm chữ không dấu, số, . _ -');
       if (a.password) { if (String(a.password).length < 6) throw bad('Mật khẩu tối thiểu 6 ký tự'); pwHash = await hashPw(String(a.password)); }
     }
+    let revokedId = null;
     await tx(async () => {
       for (const b of branches) await upsertBranch(b);
       if (!a) return;
@@ -1366,12 +1383,13 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
         await run('update nv_users set name = ?, branch_id = ?, active = ?, level = ?, link_user = ? where id = ?', name, bid, a.active === false ? 0 : 1, level, link, old.id);
         if (pwHash) await run('update nv_users set pass = ? where id = ?', pwHash, old.id);
         if (a.active === false || pwHash) await run('delete from nv_sessions where user_id = ?', old.id);
-        markRevoked('nv_admin', old.id);
+        revokedId = old.id;
       } else {
         if (!pwHash) throw bad('Mật khẩu tối thiểu 6 ký tự');
         await run("insert into nv_users (username, name, role, pass, branch_id, created_at, level, link_user) values (?, ?, 'admin', ?, ?, ?, ?, ?)", username, name, pwHash, bid, now().toISOString(), level, link);
       }
     });
+    if (revokedId) await persistRevoke(cur(), 'nv_admin', revokedId);
     return { ok: true };
   }
 
@@ -1456,7 +1474,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
         }
         const hdr = new Headers(), res = { setHeader: (k, v) => hdr.append(k, v), getHeader: k => hdr.get(k) };
         const isSession = P === '/api/auth/session' && M === 'GET';
-        const forceDb = P === '/api/auth/me' || isSession || P === '/api/auth/password' || P === '/api/luong/me' || P === '/api/payslips' || P.startsWith('/api/payslips/');
+        const forceDb = (M !== 'GET' && M !== 'HEAD') || P === '/api/auth/me' || isSession || P === '/api/auth/password' || P === '/api/luong/me' || P === '/api/payslips' || P.startsWith('/api/payslips/');
         const req = { headers: Object.fromEntries(request.headers) }, user = (route.r.open && !isSession) ? null : await userFrom(req, site, { forceDb, hdr });
         if (!route.r.open && !user) {
           const eh = new Headers({ 'Cache-Control': 'no-store' });

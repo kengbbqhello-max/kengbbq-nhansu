@@ -471,3 +471,80 @@ test('chức vụ Leader: nhân viên giữ chức vụ này có Đánh giá nh�
   assert.equal((await setPos(tcPos.id)).status, 200); assert.equal((await lan.get('/api/eval/day?date=' + d)).status, 403);
   close();
 });
+
+test('đánh giá nhân sự: trùng user_id trong cùng batch /api/eval/save không lỗi PG 21000 và giữ thứ tự last-write-wins', async () => {
+  const { client, close } = await boot();
+  try {
+    const ql1 = await client('admin', 'ql1'), d = today(), lid = await id(ql1, 'lan');
+    const crit = (await ql1.get('/api/eval/criteria')).data;
+    const s50 = Object.fromEntries(crit.map(k => [k.id, 50]));
+    const s100 = Object.fromEntries(crit.map(k => [k.id, 100]));
+    // 1. Gửi trùng user_id với 2 bộ điểm -> không lỗi 21000, bản sau thắng (100)
+    let r = await ql1.post('/api/eval/save', { date: d, items: [{ user_id: lid, scores: s50 }, { user_id: lid, scores: s100 }] });
+    assert.equal(r.status, 200); assert.equal(r.data.saved, 1);
+    assert.equal((await ql1.get('/api/eval/day?date=' + d)).data.rows.find(x => x.user_id === lid).eval.total, 100);
+    // 2. Chấm rồi xóa trong cùng mảng -> phải bị xóa (không bị upsert ghi đè lại)
+    r = await ql1.post('/api/eval/save', { date: d, items: [{ user_id: lid, scores: s50 }, { user_id: lid, remove: true }] });
+    assert.equal(r.status, 200); assert.equal(r.data.saved, 0);
+    assert.equal((await ql1.get('/api/eval/day?date=' + d)).data.rows.find(x => x.user_id === lid)?.eval ?? null, null);
+    // 3. Xóa rồi chấm lại trong cùng mảng -> lưu điểm mới (50)
+    r = await ql1.post('/api/eval/save', { date: d, items: [{ user_id: lid, remove: true }, { user_id: lid, scores: s50 }] });
+    assert.equal(r.status, 200); assert.equal(r.data.saved, 1);
+    assert.equal((await ql1.get('/api/eval/day?date=' + d)).data.rows.find(x => x.user_id === lid).eval.total, 50);
+  } finally { close(); }
+});
+
+test('copy-week: chặn trùng giờ với ca qua đêm ở chi nhánh khác vắt từ hôm trước (to-1) hoặc sang hôm sau (to+7)', async () => {
+  const { client, close } = await boot();
+  try {
+    const ql1 = await client('admin', 'ql1'), ql2 = await client('admin', 'ql2');
+    const hid = await id(ql1, 'huong');
+    // Tạo ca sáng sớm (04:00-08:00) và ca qua đêm (22:00-06:00) ở cả 2 chi nhánh
+    const sh1Early = (await ql1.post('/api/shifts', { name: 'Sáng sớm Q1', start: '04:00', end: '08:00', pay: 150000 })).data;
+    const sh1Night = (await ql1.post('/api/shifts', { name: 'Đêm Q1', start: '22:00', end: '06:00', pay: 200000 })).data;
+    const sh2Night = (await ql2.post('/api/shifts', { name: 'Đêm Q3', start: '22:00', end: '06:00', pay: 200000 })).data;
+    const sh2Early = (await ql2.post('/api/shifts', { name: 'Sáng sớm Q3', start: '04:00', end: '08:00', pay: 150000 })).data;
+    const sh1Ok = (await ql1.get('/api/shifts')).data.find(s => s.name === 'Ca sáng');
+
+    const dayOff = n => new Date(Date.now() + 7 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
+    const from = dayOff(14), fromMid = dayOff(16), fromEnd = dayOff(20);
+    const to = dayOff(28), toPrev = dayOff(27), toMid = dayOff(30), toEnd = dayOff(34), toNext = dayOff(35);
+
+    // Nguồn ở Q1: ngày đầu (from) làm sáng sớm, giữa tuần (fromMid) làm ca sáng bình thường, ngày cuối (fromEnd) làm ca đêm
+    assert.equal((await ql1.post('/api/roster/set', { user_id: hid, date: from, shift_ids: [sh1Early.id] })).status, 200);
+    assert.equal((await ql1.post('/api/roster/set', { user_id: hid, date: fromMid, shift_ids: [sh1Ok.id] })).status, 200);
+    assert.equal((await ql1.post('/api/roster/set', { user_id: hid, date: fromEnd, shift_ids: [sh1Night.id] })).status, 200);
+
+    // Tuần đích ở Q3:
+    // - toPrev (to - 1) làm ca đêm 22:00–06:00 (vắt sang 06:00 sáng ngày to -> trùng Sáng sớm Q1 04:00–08:00 ngày to)
+    // - toNext (toEnd + 1) làm sáng sớm 04:00–08:00 (trùng Đêm Q1 22:00–06:00 ngày toEnd)
+    assert.equal((await ql2.post('/api/roster/set', { user_id: hid, date: toPrev, shift_ids: [sh2Night.id] })).status, 200);
+    assert.equal((await ql2.post('/api/roster/set', { user_id: hid, date: toNext, shift_ids: [sh2Early.id] })).status, 200);
+
+    const cp = await ql1.post('/api/roster/copy-week', { from, to });
+    assert.equal(cp.status, 200);
+    assert.equal(cp.data.copied, 1, 'chỉ ca giữa tuần không trùng mới được copy');
+    assert.equal(cp.data.skipped, 2, 'cả 2 ca trùng qua đêm (to-1 và toEnd+1) phải bị bỏ qua');
+    const dst = (await ql1.get(`/api/roster?all=1&from=${to}&to=${toEnd}`)).data.filter(r => r.user_id === hid);
+    assert.deepEqual(dst.map(r => `${r.date}|${r.shift_id}`), [`${toMid}|${sh1Ok.id}`]);
+  } finally { close(); }
+});
+
+test('lockBranch: luôn tính số liệu sống mới nhất thay vì đóng băng lại snapshot cũ trong nv_payslips', async () => {
+  const { client, pg, close } = await boot();
+  try {
+    const ql1 = await client('admin', 'ql1'), mo = today().slice(0, 7), hid = await id(ql1, 'huong');
+    // Chèn sẵn 1 snapshot cũ/lệch vào nv_payslips (mô phỏng gọi lock lại hoặc snapshot còn sót)
+    const stale = JSON.stringify({ branch_id: 1, branch_name: 'OLD', position: 'OLD', pay_type: 'ca', rate: 1, days: 0, hours: 0, late_count: 0, late_min: 0, early_min: 0, base: 111, plus: 0, minus: 0, late_fine: 0, subtotal: 111, adjustments: [], locked: true, locked_at: '2020-01-01T00:00:00Z' });
+    await pg.query('insert into nv_payslips (user_id, branch_id, month, data, locked_at) values ($1, 1, $2, $3, $4)', [hid, mo, stale, '2020-01-01T00:00:00Z']);
+    // Thưởng mới 77.000đ trên bảng sống rồi chốt lương
+    assert.equal((await ql1.post('/api/luong/adjust', { user_id: hid, month: mo, kind: 'thuong', amount: 77000 })).status, 200);
+    assert.equal((await ql1.post('/api/luong/lock', { month: mo })).status, 200);
+    const snapRow = (await pg.query('select data from nv_payslips where user_id = $1 and branch_id = 1 and month = $2', [hid, mo])).rows[0];
+    const parsed = JSON.parse(snapRow.data);
+    assert.equal(parsed.plus, 77000, 'snapshot sau khi chốt phải phản ánh số liệu sống mới nhất');
+    assert.notEqual(parsed.subtotal, 111);
+    assert.equal(parsed.locked, false, 'JSON data lưu trong nv_payslips không nhúng locked: true');
+    assert.equal(parsed.locked_at, undefined, 'JSON data lưu trong nv_payslips không nhúng locked_at');
+  } finally { close(); }
+});
