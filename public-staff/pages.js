@@ -72,7 +72,9 @@ export async function danhGia(el, days = 30) {
 
 // ---------- đăng ký ca: lịch rảnh tuần sau, mở mỗi thứ 6 ----------
 export async function dangKyCa(el) {
-  const [a, shifts] = await Promise.all([api('/api/avail'), api('/api/shifts')]);
+  const sig = ctx.signal;
+  const [a, shifts] = await Promise.all([api('/api/avail', { signal: sig }), api('/api/shifts', { signal: sig })]);
+  if (sig?.aborted) return;
   const days = Array.from({ length: 7 }, (_, i) => addDays(a.week, i)), sel = new Set(a.items.map(i => i.date + '|' + i.shift_id));
   const state = a.open ? `<span class="badge ok">Đang mở · đóng hết Chủ nhật ${dmy(a.closes_on)}</span>` : today() < a.opens_on ? `<span class="badge warn">Mở vào thứ 6 ${dmy(a.opens_on)}</span>` : '<span class="badge bad">Đã đóng đăng ký</span>';
   const paint = () => $$('.chip[data-d]', el).forEach(b => { const on = sel.has(b.dataset.d + '|' + b.dataset.s); b.classList.toggle('free', on); b.querySelector('small').textContent = on ? 'Rảnh' : b.dataset.t; });
@@ -89,7 +91,8 @@ export async function dangKyCa(el) {
   $('#none', el).onclick = () => { sel.clear(); paint(); };
   $('#send', el).onclick = safe(async () => {
     await post('/api/avail', { week: a.week, note: $('#note', el).value, items: [...sel].map(k => { const [date, s] = k.split('|'); return { date, shift_id: Number(s) }; }) });
-    toast('Đã gửi đăng ký ca. Quản lý sẽ xếp ca sau.'); dangKyCa(el);
+    toast('Đã gửi đăng ký ca. Quản lý sẽ xếp ca sau.');
+    if (!sig?.aborted) await dangKyCa(el);
   });
 }
 

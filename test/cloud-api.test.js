@@ -142,6 +142,119 @@ test('đăng ký ca: mở từ thứ 6, nhân viên 2 chi nhánh thấy ca cả 
   close();
 });
 
+test('đăng ký ca: gửi lại nhiều lần (giữ nguyên ca / sửa ghi chú / đổi một phần / xóa hết / tuần khác) không bị mất lịch', async () => {
+  const { client, close } = await boot(), huong = await client('staff', 'huong'), ql1 = await client('admin', 'ql1'), ql2 = await client('admin', 'ql2');
+  const hid = await id(ql1, 'huong'), lid = await id(ql1, 'lan');
+  const a0 = (await huong.get('/api/avail')).data, shifts = (await huong.get('/api/shifts')).data;
+  const q1 = shifts.filter(s => s.branch_id === 1), q3 = shifts.filter(s => s.branch_id === 2);
+  const d0 = a0.week, d1 = new Date(Date.parse(d0 + 'T00:00:00Z') + 86400e3).toISOString().slice(0, 10);
+  const key = items => items.map(i => `${i.date}|${i.shift_id}`).sort();
+  const lanBefore = (await ql1.get('/api/avail/all?week=' + d0)).data.items.filter(i => i.user_id === lid);
+  assert.ok(lanBefore.length > 0);
+
+  // 1. Gửi lần đầu
+  const first = [{ date: d0, shift_id: q1[0].id }, { date: d1, shift_id: q1[1].id }, { date: d0, shift_id: q3[0].id }];
+  let res = await huong.post('/api/avail', { week: d0, note: 'lan 1', items: first });
+  assert.equal(res.status, 200); assert.equal(res.data.count, 3);
+  assert.deepEqual(key((await huong.get('/api/avail')).data.items), key(first));
+
+  // 2. Gửi lại y nguyên các ca cũ, chỉ đổi ghi chú (trước đây Writable CTE tự xóa sạch nv_avail)
+  res = await huong.post('/api/avail', { week: d0, note: 'xin đi trễ 20 phút', items: first });
+  assert.equal(res.status, 200); assert.equal(res.data.count, 3);
+  const afterSame = (await huong.get('/api/avail')).data;
+  assert.equal(afterSame.note, 'xin đi trễ 20 phút');
+  assert.ok(afterSame.submitted_at);
+  assert.deepEqual(key(afterSame.items), key(first));
+  const adm1 = (await ql1.get('/api/avail/all?week=' + d0)).data, adm2 = (await ql2.get('/api/avail/all?week=' + d0)).data;
+  assert.deepEqual(key(adm1.items.filter(i => i.user_id === hid)), key([{ date: d0, shift_id: q1[0].id }, { date: d1, shift_id: q1[1].id }]));
+  assert.deepEqual(key(adm2.items.filter(i => i.user_id === hid)), key([{ date: d0, shift_id: q3[0].id }]));
+  assert.equal(adm1.weeks.find(w => w.user_id === hid)?.note, 'xin đi trễ 20 phút');
+
+  // 3. Đổi một phần (giữ q1[0] + q3[0], bỏ q1[1], thêm q1[2]) và gửi trùng phần tử -> khử trùng, giữ đúng ca chồng lấn
+  const partial = [{ date: d0, shift_id: q1[0].id }, { date: d0, shift_id: q1[0].id }, { date: d1, shift_id: q1[2].id }, { date: d0, shift_id: q3[0].id }];
+  const expectPartial = [{ date: d0, shift_id: q1[0].id }, { date: d1, shift_id: q1[2].id }, { date: d0, shift_id: q3[0].id }];
+  res = await huong.post('/api/avail', { week: d0, note: 'đổi ca', items: partial });
+  assert.equal(res.status, 200); assert.equal(res.data.count, 3);
+  assert.deepEqual(key((await huong.get('/api/avail')).data.items), key(expectPartial));
+
+  // 4. Mở khóa và đăng ký thêm tuần sau nữa -> không ảnh hưởng tuần d0
+  const nextW = new Date(Date.parse(d0 + 'T00:00:00Z') + 7 * 86400e3).toISOString().slice(0, 10);
+  assert.equal((await ql1.post('/api/avail/unlock', { user_id: hid, week: nextW })).status, 200);
+  res = await huong.post('/api/avail', { week: nextW, note: 'tuan sau nua', items: [{ date: nextW, shift_id: q1[0].id }] });
+  assert.equal(res.status, 200); assert.equal(res.data.count, 1);
+  assert.deepEqual(key((await huong.get('/api/avail?week=' + d0)).data.items), key(expectPartial));
+
+  // 5. Bỏ chọn hết (items: []) -> xóa sạch tuần d0 nhưng giữ tuần nextW và giữ lịch của nhân viên khác
+  res = await huong.post('/api/avail', { week: d0, note: 'tuần này nghỉ', items: [] });
+  assert.equal(res.status, 200); assert.equal(res.data.count, 0);
+  const afterClear = (await huong.get('/api/avail?week=' + d0)).data;
+  assert.deepEqual(afterClear.items, []); assert.equal(afterClear.note, 'tuần này nghỉ');
+  assert.deepEqual(key((await huong.get('/api/avail?week=' + nextW)).data.items), key([{ date: nextW, shift_id: q1[0].id }]));
+  assert.deepEqual(key((await ql1.get('/api/avail/all?week=' + d0)).data.items.filter(i => i.user_id === lid)), key(lanBefore));
+
+  // 6. Dữ liệu sai định dạng / ngày không tồn tại -> trả 400 (không 500)
+  assert.equal((await huong.post('/api/avail', { week: d0, items: [null] })).status, 400);
+  assert.equal((await huong.post('/api/avail', { week: d0, items: ['bad'] })).status, 400);
+  assert.equal((await huong.get('/api/avail?week=2026-99-99')).status, 400);
+  assert.equal((await huong.get('/api/avail?week=2026-02-30')).status, 400);
+
+  // 7. Gửi đồng thời 2 yêu cầu liên tiếp -> cả 2 đều 200 và kết quả cuối khớp nguyên vẹn một lần gửi (không rỗng, không trộn)
+  const setA = [{ date: d0, shift_id: q1[0].id }, { date: d1, shift_id: q1[1].id }];
+  const setB = [{ date: d0, shift_id: q1[2].id }, { date: d1, shift_id: q3[0].id }];
+  const [cA, cB] = await Promise.all([
+    huong.post('/api/avail', { week: d0, note: 'A', items: setA }),
+    huong.post('/api/avail', { week: d0, note: 'B', items: setB }),
+  ]);
+  assert.equal(cA.status, 200); assert.equal(cB.status, 200);
+  const finalAvail = (await huong.get('/api/avail?week=' + d0)).data;
+  const finalKeys = key(finalAvail.items);
+  assert.ok(
+    (finalAvail.note === 'A' && JSON.stringify(finalKeys) === JSON.stringify(key(setA))) ||
+    (finalAvail.note === 'B' && JSON.stringify(finalKeys) === JSON.stringify(key(setB))),
+    `trạng thái cuối phải khớp trọn vẹn A hoặc B, thực tế: ${JSON.stringify(finalAvail)}`,
+  );
+  close();
+});
+
+test('đăng ký ca: tuần vắt qua năm mới (28/12/2026 – 03/01/2027), gửi lại nhiều lần & thứ tự ca đúng giờ trên bảng xếp ca', async () => {
+  const { client, close } = await boot();
+  try {
+    fake = new Date('2026-12-26T08:37:00Z'); // Thứ 7 26/12/2026 15:37 giờ VN -> cửa mở cho tuần 28/12/2026 - 03/01/2027
+    const huong = await client('staff', 'huong'), ql1 = await client('admin', 'ql1');
+    const hid = await id(ql1, 'huong');
+    const a0 = (await huong.get('/api/avail')).data;
+    assert.equal(a0.week, '2026-12-28');
+    assert.equal(a0.open, true);
+    const q1 = (await ql1.get('/api/shifts')).data; // sắp theo start, id
+    assert.ok(q1.length >= 3);
+    // Gửi ca trên cả 2026-12-31 lẫn 2027-01-01..03, cố ý đảo ngược thứ tự shift_id
+    const picked = [
+      { date: '2027-01-03', shift_id: q1[2].id },
+      { date: '2026-12-31', shift_id: q1[2].id },
+      { date: '2026-12-31', shift_id: q1[0].id },
+      { date: '2027-01-01', shift_id: q1[1].id },
+      { date: '2026-12-28', shift_id: q1[0].id },
+    ];
+    assert.equal((await huong.post('/api/avail', { week: '2026-12-28', note: 'lần 1', items: picked })).status, 200);
+    assert.equal((await huong.post('/api/avail', { week: '2026-12-28', note: '23 cho em xin đi trễ', items: picked })).status, 200);
+    const staffAfter = (await huong.get('/api/avail')).data;
+    assert.equal(staffAfter.items.length, 5);
+    assert.equal(staffAfter.note, '23 cho em xin đi trễ');
+    const adm = (await ql1.get('/api/avail/all?week=2026-12-28')).data;
+    const mine = adm.items.filter(i => i.user_id === hid);
+    assert.deepEqual(
+      mine.map(i => `${i.date}|${i.shift_id}`),
+      [
+        `2026-12-28|${q1[0].id}`,
+        `2026-12-31|${q1[0].id}`,
+        `2026-12-31|${q1[2].id}`,
+        `2027-01-01|${q1[1].id}`,
+        `2027-01-03|${q1[2].id}`,
+      ],
+    );
+  } finally { fake = null; close(); }
+});
+
 test('xin xét duyệt: gửi đúng chi nhánh, chỉ ứng lương và chấm bù', async () => {
   const { client, close } = await boot(), lan = await client('staff', 'lan'), ql1 = await client('admin', 'ql1'), ql2 = await client('admin', 'ql2'), d = today(), mo = d.slice(0, 7);
   assert.equal((await lan.post('/api/requests', { type: 'tang_ca', date: d, hours: 2, reason: 'x' })).status, 400);

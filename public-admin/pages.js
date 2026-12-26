@@ -5,7 +5,13 @@ import { dayCost, shiftHours } from '/du-kien.js';
 
 const monthNav = m => `<div class="week-nav"><button data-m="-1" aria-label="Tháng trước">${back}</button><b>${monthLabel(m)}</b><button data-m="1" aria-label="Tháng sau">${ic('arrow')}</button></div>`;
 const sheetOf = (name, cols, rows) => ({ name, columns: cols.map(([label, type]) => ({ label, type })), header: cols.map(c => c[0]), rows });
-const letter = name => String(name).trim().split(/\s+/).slice(-1)[0][0]?.toUpperCase() || '?';
+const letter = name => {
+  const raw = String(name ?? '').trim();
+  const base = raw.replace(/\s*\([^)]*\)/g, ' ').trim() || raw.replace(/[()]/g, ' ').trim();
+  const w = base.split(/\s+/).filter(Boolean).slice(-1)[0] || '';
+  if (!w) return '?';
+  return /^[A-Za-z0-9]{1,2}$/.test(w) ? w.toUpperCase() : w[0].toUpperCase();
+};
 
 // ---------- biểu đồ SVG tự vẽ ----------
 function barChart(data, unit) {

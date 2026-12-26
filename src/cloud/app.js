@@ -70,7 +70,11 @@ const int = (v, name, { min = 0, max = 1e10 } = {}) => {
   return n;
 };
 const DATE = /^\d{4}-\d{2}-\d{2}$/, MONTH = /^\d{4}-\d{2}$/, TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
-const date = (v, name = 'ngày') => { if (!DATE.test(String(v))) throw bad(`${name} không hợp lệ`); return String(v); };
+const date = (v, name = 'ngày') => {
+  const s = String(v);
+  if (!DATE.test(s) || !Number.isFinite(Date.parse(s + 'T00:00:00Z')) || new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) !== s) throw bad(`${name} không hợp lệ`);
+  return s;
+};
 const month = v => { if (!MONTH.test(String(v))) throw bad('Tháng không hợp lệ'); return String(v); };
 const time = (v, name = 'giờ') => { if (!TIME.test(String(v))) throw bad(`${name} không hợp lệ (dạng 08:30)`); return String(v); };
 const oneOf = (v, list, name) => { if (!list.includes(v)) throw bad(`${name} không hợp lệ`); return v; };
@@ -679,21 +683,29 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     ]);
     if (!open) throw bad(week === nextWeek() && dateStr(now()) < addDays(week, -3) ? `Đăng ký ca mở vào thứ 6 (${addDays(week, -3).slice(8)}/${addDays(week, -3).slice(5, 7)}) hằng tuần.` : 'Đã hết hạn đăng ký ca tuần này. Hãy nhờ quản lý mở lại.');
     const mine = new Set(brs.map(b => b.id)), shifts = new Set(allShifts.filter(s => mine.has(s.branch_id)).map(s => s.id)), valid = new Set(Array.from({ length: 7 }, (_, i) => addDays(week, i)));
-    const items = (Array.isArray(body.items) ? body.items : []).map(i => ({ date: date(i.date), shift_id: int(i.shift_id, 'ca', { min: 1 }) })).filter(i => valid.has(i.date) && shifts.has(i.shift_id));
+    const rawItems = (Array.isArray(body.items) ? body.items : []).map(i => ({ date: date(i?.date), shift_id: int(i?.shift_id, 'ca', { min: 1 }) })).filter(i => valid.has(i.date) && shifts.has(i.shift_id));
+    const items = [...new Map(rawItems.map(i => [`${i.date}|${i.shift_id}`, i])).values()];
     const note = str(body.note, 'ghi chú', { max: 200, req: false }), end = addDays(week, 6), ts = now().toISOString();
-    // 1 câu Writable CTE nguyên tử duy nhất (1 RTT, giữ lock < 5ms thay vì 32 câu tuần tự).
-    await run(`with del as (delete from nv_avail where user_id = ? and date between ? and ?),
-      ins as (insert into nv_avail (user_id, date, shift_id) select ?, u.d, u.s from unnest(?::text[], ?::int[]) as u(d, s) on conflict do nothing)
-      insert into nv_avail_week (user_id, week, submitted_at, note) values (?, ?, ?, ?)
-      on conflict (user_id, week) do update set submitted_at = excluded.submitted_at, note = excluded.note`,
-      user.id, week, end, user.id, items.map(i => i.date), items.map(i => i.shift_id), user.id, week, ts, note);
+    // Tách DELETE và bulk INSERT thành 2 câu trong cùng transaction (không gộp Writable CTE trên cùng bảng nv_avail:
+    // các nhánh CTE dùng chung snapshot/CommandId nên INSERT ... ON CONFLICT DO NOTHING bỏ qua dòng vừa xóa ở nhánh del).
+    // Ghi nv_avail_week trước để khóa dòng (user_id, week), tuần tự hóa nếu gửi đúp đồng thời.
+    await tx(async () => {
+      await run(`insert into nv_avail_week (user_id, week, submitted_at, note) values (?, ?, ?, ?)
+        on conflict (user_id, week) do update set submitted_at = excluded.submitted_at, note = excluded.note`,
+        user.id, week, ts, note);
+      await run('delete from nv_avail where user_id = ? and date between ? and ?', user.id, week, end);
+      if (items.length) {
+        await run('insert into nv_avail (user_id, date, shift_id) select ?, u.d, u.s from unnest(?::text[], ?::int[]) as u(d, s) on conflict do nothing',
+          user.id, items.map(i => i.date), items.map(i => i.shift_id));
+      }
+    });
     return { ok: true, count: items.length };
   });
   R('GET', '/api/avail/all', async c => {
     need(c.user, 'xepca'); const bid = await B(c), week = weekParam(c.query.week);
     const [weeks, items, unlocked] = await Promise.all([
       q('select w.user_id, w.submitted_at, w.note from nv_avail_week w join nv_members m on m.user_id = w.user_id where w.week = ? and m.branch_id = ?', week, bid),
-      q('select a.* from nv_avail a join nv_shifts sh on sh.id = a.shift_id where sh.branch_id = ? and a.date between ? and ?', bid, week, addDays(week, 6)),
+      q('select a.* from nv_avail a join nv_shifts sh on sh.id = a.shift_id where sh.branch_id = ? and a.date between ? and ? order by a.date, sh.start, sh.id', bid, week, addDays(week, 6)),
       q('select u.user_id from nv_avail_unlock u join nv_members m on m.user_id = u.user_id where u.week = ? and m.branch_id = ?', week, bid),
     ]);
     return { week, weeks, items, unlocked: unlocked.map(r => r.user_id), open_now: week === nextWeek() && dateStr(now()) >= addDays(week, -3) && dateStr(now()) <= addDays(week, -1) };

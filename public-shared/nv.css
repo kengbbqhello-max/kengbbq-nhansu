@@ -118,8 +118,8 @@ dialog h2 { display: flex; align-items: center; gap: 10px; }
 .list li.click { cursor: pointer; } .list li.click:hover { background: var(--brand-weak); }
 .grid4.two { grid-template-columns: 1fr 1fr; }
 .plan tr.grp th { background: var(--brown-100); color: var(--brown-700); text-align: left; position: static; font-size: .78rem; }
-.frees { display: flex; gap: 3px; justify-content: center; margin-top: 3px; }
-.frees i, .free-key i { font-style: normal; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; font-size: .68rem; font-weight: 800; color: #fff; background: #12a07f; }
+.frees { display: flex; gap: 3px; justify-content: center; flex-wrap: wrap; margin-top: 3px; }
+.frees i, .free-key i { font-style: normal; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 3px; border-radius: 6px; font-size: .68rem; font-weight: 800; color: #fff; background: #12a07f; }
 .free-key { display: inline-flex; align-items: center; gap: 6px; font-size: .82rem; color: var(--muted); }
 .nosub { color: var(--flame-700); font-size: 1.4rem; line-height: 0; vertical-align: -.1em; }
 .lock-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }

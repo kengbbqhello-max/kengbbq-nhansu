@@ -223,3 +223,35 @@ test('Direct Shared Postgres cho Kẻng NV /api/bookings (0 cần SYNC_SECRET, �
     await db.close();
   }
 });
+
+test('Xếp ca tuần: letter() hiển thị đúng mã ca kể cả khi có hậu tố ngoặc như (Bếp) / (Pv) / (Phục Vụ)', () => {
+  const adminSrc = readFileSync(join(ROOT, 'public-admin/pages.js'), 'utf8');
+  const start = adminSrc.indexOf('const letter = name =>');
+  assert.ok(start >= 0);
+  let depth = 0, end = -1, inBody = false;
+  for (let i = start; i < adminSrc.length; i++) {
+    if (adminSrc[i] === '{') { depth++; inBody = true; }
+    else if (adminSrc[i] === '}') { depth--; if (inBody && depth === 0) { end = i + 1; break; } }
+  }
+  assert.ok(end > start);
+  const letter = new Function(`${adminSrc.slice(start, end)}; return letter;`)();
+  const cases = [
+    ['Ca A (Bếp)', 'A'],
+    ['Ca AB (Bếp)', 'AB'],
+    ['Ca A (Pv)', 'A'],
+    ['Ca AB (Phục Vụ)', 'AB'],
+    ['Ca A (Phục Vụ)', 'A'],
+    ['Ca B', 'B'],
+    ['Ca S', 'S'],
+    ['Ca sáng', 'S'],
+    ['Ca chiều', 'C'],
+    ['Ca tối', 'T'],
+    ['Ca 1', '1'],
+    ['Ca 12', '12'],
+    ['(Bếp)', 'B'],
+    ['Ca lẻ', 'L'],
+    ['', '?'],
+    [null, '?'],
+  ];
+  for (const [input, want] of cases) assert.equal(letter(input), want, `letter(${JSON.stringify(input)})`);
+});
