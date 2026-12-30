@@ -152,18 +152,33 @@ export async function bangCong(el) {
     download(new Blob([buildXlsx([
       sheetOf('Tong_hop', [['Nhân viên', 'text'], ['Chức vụ', 'text'], ['Ngày công', 'int'], ['Giờ làm', 'qty'], ['Số lần trễ', 'int'], ['Phút trễ', 'int'], ['Về sớm', 'int'], ['Quên ra ca', 'int'], ['Nghi chấm hộ', 'int']], rows.map(r => [r.u.name, r.u.position || '', r.days, Math.round(r.hours * 100) / 100, r.late, r.lateMin, r.early, r.forgot, r.suspect])),
       sheetOf('Chi_tiet', [['Nhân viên', 'text'], ['Ngày', 'text'], ['Ca', 'text'], ['Giờ vào', 'text'], ['Giờ ra', 'text'], ['Phút trễ', 'int'], ['Phút về sớm', 'int'], ['Ghi chú', 'text']],
-        data.checkins.map(c => [data.users.find(u => u.id === c.user_id)?.name || '', c.date, c.shift_name || 'Ngoài ca', hhmm(c.in_at), c.out_at ? hhmm(c.out_at) : 'Quên ra ca', c.late_min, c.early_min, c.note || ''])),
+        data.checkins.map(c => [data.users.find(u => u.id === c.user_id)?.name || '', c.date, c.shift_name || 'Ngoài ca', hhmm(c.in_at), c.out_at ? hhmm(c.out_at) : c.forgot ? 'Quên ra ca' : 'Đang làm', c.late_min, c.early_min, c.note || ''])),
     ])], { type: XLSX_T }), `keng-nv_bang-cong_${ccMonth}.xlsx`);
   });
   $$('tr.click', el).forEach(tr => tr.onclick = () => ccDetail(Number(tr.dataset.u), rows, shifts, () => bangCong(el), data.locked));
 }
 function ccDetail(uid, rows, shifts, done, locked) {
   const r = rows.find(x => x.u.id === uid);
+  const vnDate = iso => iso ? new Date(new Date(iso).getTime() + 7 * 3600e3).toISOString().slice(0, 10) : '';
+  const outLabel = c => {
+    if (!c.out_at) return c.forgot ? '<span class="badge bad">Quên ra ca</span>' : '<span class="badge warn">Đang làm</span>';
+    const od = vnDate(c.out_at);
+    return hhmm(c.out_at) + (od && od !== c.date ? ` <span class="badge warn">${dmy(od)}</span>` : '') + (c.early_min ? ` <span class="minus">−${c.early_min}p</span>` : '');
+  };
+  const tags = c => {
+    const out = [];
+    if (c.forgot && c.out_at) out.push(`<span class="badge bad">${c.shift_id ? 'Hệ thống tự đóng · quên chấm ra >90p' : 'Hệ thống tự đóng · quên chấm ra >16h'}</span>`);
+    if (c.suspect) out.push('<span class="badge bad">Nghi chấm hộ</span>');
+    if (c.manual) out.push(`<span class="badge">Sửa tay${c.by_name ? ' · ' + esc(c.by_name) : ''}</span>`);
+    else if (c.by_user_id || /Chấm (vào|ra) thay/i.test(c.note || '')) out.push(`<span class="badge warn">Chấm thay${c.by_name ? ' bởi ' + esc(c.by_name) : ''}</span>`);
+    if (c.note) out.push(`<div class="muted" style="font-size:12px;margin-top:2px">${esc(c.note)}</div>`);
+    return out.join(' ');
+  };
   const m = modal(`<div class="page-head"><h2 style="margin:0">${esc(r.u.name)} · ${monthLabel(ccMonth)}</h2>${locked ? '' : `<button class="sm primary" id="add">${ic('plus')} Thêm bản ghi</button>`}</div>
     <div class="table-wrap"><table><thead><tr><th>Ngày</th><th>Ca</th><th>Vào</th><th>Ra</th><th></th><th></th></tr></thead><tbody>
     ${r.list.map(c => `<tr><td>${dow(c.date)} ${dmy(c.date)}</td><td>${esc(c.shift_name || 'Ngoài ca')}</td><td>${hhmm(c.in_at)}${c.late_min ? ` <span class="minus">+${c.late_min}p</span>` : ''}</td>
-      <td>${c.out_at ? hhmm(c.out_at) + (c.early_min ? ` <span class="minus">−${c.early_min}p</span>` : '') : '<span class="badge bad">Quên ra ca</span>'}</td>
-      <td>${c.suspect ? '<span class="badge bad">Nghi chấm hộ</span>' : ''}${c.manual ? '<span class="badge">Sửa tay</span>' : ''}</td><td class="num">${locked ? '' : `<button class="sm" data-e="${c.id}">Sửa</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Chưa có bản ghi.</td></tr>'}</tbody></table></div>
+      <td>${outLabel(c)}</td>
+      <td>${tags(c)}</td><td class="num">${locked ? '' : `<button class="sm" data-e="${c.id}">Sửa</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Chưa có bản ghi.</td></tr>'}</tbody></table></div>
     <p style="margin-bottom:0"><button data-close style="width:100%">Đóng</button></p>`, 'dlg-lg');
   const form = c => { const d = modal(`<h2>${c ? 'Sửa bản ghi' : 'Thêm bản ghi'} · ${esc(r.u.name)}</h2><form id="f">
       <div class="row"><p><label>Ngày</label><input id="d" type="date" value="${c?.date || today()}" required></p><p><label>Ca</label><select id="sh"><option value="">Ngoài ca</option>${shifts.map(s => `<option value="${s.id}" ${c?.shift_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></p></div>

@@ -217,24 +217,37 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     return null;
   }
 
-  async function clockIn(u, { lat, lng, device }, { by = null, bid = null } = {}) {
+  const CLOCK_COOLDOWN_MS = 60_000;
+  const openLimit = (o, sh) => (sh ? shiftSpan(o.date, sh).end.getTime() + 90 * 60000 : new Date(o.in_at).getTime() + 16 * 3600e3);
+  const autoCloseInfo = (o, sh) => {
+    const limit = openLimit(o, sh);
+    const tag = sh ? 'Hệ thống tự đóng do quên chấm ra quá 90p' : 'Hệ thống tự đóng do quên chấm ra quá 16h';
+    const cur = String(o.note || '');
+    const note = (cur.includes('Hệ thống tự đóng') ? cur : cur ? `${cur} · ${tag}` : tag).slice(0, 200);
+    return { limit, outAt: new Date(limit).toISOString(), note };
+  };
+
+  async function clockIn(u, { lat, lng, device }, { by = null, bid = null, byName = '' } = {}) {
     const t = now(), today = dateStr(t), proxy = bid !== null;
     const used = new Set((await q('select shift_id from nv_checkins where user_id = ? and date = ?', u.id, today)).map(r => r.shift_id));
     const rows = (await q(`select sh.* from nv_roster r join nv_shifts sh on sh.id = r.shift_id where r.user_id = ? and r.date = ? and r.status = 'duyet' ${proxy ? 'and sh.branch_id = ' + bid : ''} order by sh.start`, u.id, today)).filter(r => !used.has(r.id));
     let pick = null, branch = null;
     if (proxy) { pick = rows.find(sh => t <= shiftSpan(today, sh).end) || rows[0] || null; branch = pick?.branch_id ?? bid; }
     else {
-      pick = await afind(rows, async sh => { const sp = shiftSpan(today, sh); return t >= sp.start - Number((await S(sh.branch_id)).early_limit) * 60000 && t <= sp.end; }) || null;
+      pick = await afind(rows, async sh => { const sp = shiftSpan(today, sh); return t >= sp.start.getTime() - Number((await S(sh.branch_id)).early_limit) * 60000 && t <= sp.end; }) || null;
       if (pick) { branch = pick.branch_id; gpsCheck(await S(branch), lat, lng); }
       else {
+        const upcoming = await afind(rows, async sh => t < shiftSpan(today, sh).start.getTime() - Number((await S(sh.branch_id)).early_limit) * 60000);
+        if (upcoming) {
+          const sp = shiftSpan(today, upcoming), early = Number((await S(upcoming.branch_id)).early_limit) * 60000;
+          throw bad(`Chưa đến giờ vào ca. ${upcoming.name} (${await branchName(upcoming.branch_id)}) bắt đầu lúc ${upcoming.start}, bạn chấm được từ ${new Date(sp.start.getTime() - early).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })}.`);
+        }
         const gio = (await q("select branch_id from nv_members where user_id = ? and pay_type = 'gio' order by is_main desc", u.id)).map(r => r.branch_id); // trả theo giờ thì được chấm không cần ca
         if (gio.length) {
           let err; for (const b of gio) { try { gpsCheck(await S(b), lat, lng); branch = b; break; } catch (e) { err ||= e; } }
           if (branch === null) throw err;
         } else {
           if (!rows.length) throw bad('Hôm nay bạn chưa có ca. Hãy chờ quản lý xếp ca, hoặc gửi xin duyệt chấm công bù.');
-          const first = rows[0], sp = shiftSpan(today, first), early = Number((await S(first.branch_id)).early_limit) * 60000;
-          if (t < sp.start - early) throw bad(`Chưa đến giờ chấm công. ${first.name} (${await branchName(first.branch_id)}) bắt đầu lúc ${first.start}, bạn chấm được từ ${new Date(sp.start - early).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })}.`);
           throw bad('Đã quá giờ ca nên không chấm vào được nữa. Hãy gửi xin duyệt chấm công bù.');
         }
       }
@@ -242,22 +255,29 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     const dev = String(device || '').slice(0, 64) || null;
     const suspect = dev && await q1('select 1 from nv_checkins where date = ? and device = ? and user_id <> ?', today, dev, u.id) ? 1 : 0;
     const inAt = t.toISOString(), late = lateMinutes(inAt, pick, today, Number((await S(branch)).grace));
-    const r = await run('insert into nv_checkins (user_id, branch_id, date, shift_id, in_at, in_lat, in_lng, late_min, suspect, device, by_user_id) values (?,?,?,?,?,?,?,?,?,?,?)',
-      u.id, branch, today, pick?.id ?? null, inAt, numOrNull(lat), numOrNull(lng), late, suspect, dev, by);
+    const note = proxy ? (byName ? `Chấm vào thay: ${byName}` : 'Chấm vào thay').slice(0, 200) : '';
+    const r = await run('insert into nv_checkins (user_id, branch_id, date, shift_id, in_at, in_lat, in_lng, late_min, suspect, device, by_user_id, note) values (?,?,?,?,?,?,?,?,?,?,?,?)',
+      u.id, branch, today, pick?.id ?? null, inAt, numOrNull(lat), numOrNull(lng), late, suspect, dev, by, note);
     return { action: 'in', id: Number(r.lastInsertRowid), shift: pick?.name || null, branch: await branchName(branch), late_min: late, suspect };
   }
-  async function clockOut(open, { lat, lng }, { free = false } = {}) {
+  async function clockOut(open, { lat, lng }, { free = false, by = null, byName = '' } = {}) {
     const s = await S(open.branch_id), t = now();
     if (!free) gpsCheck(s, lat, lng);
     const sh = await shiftOf(open.shift_id), outAt = t.toISOString(), early = earlyMinutes(outAt, sh, open.date, Number(s.grace));
-    await run('update nv_checkins set out_at = ?, out_lat = ?, out_lng = ?, early_min = ? where id = ?', outAt, numOrNull(lat), numOrNull(lng), early, open.id);
+    if (free && by) {
+      const tag = byName ? `Chấm ra thay: ${byName}` : 'Chấm ra thay';
+      const note = (open.note ? `${open.note} · ${tag}` : tag).slice(0, 200);
+      await run('update nv_checkins set out_at = ?, out_lat = ?, out_lng = ?, early_min = ?, by_user_id = coalesce(by_user_id, ?), note = ? where id = ?', outAt, numOrNull(lat), numOrNull(lng), early, by, note, open.id);
+    } else {
+      await run('update nv_checkins set out_at = ?, out_lat = ?, out_lng = ?, early_min = ? where id = ?', outAt, numOrNull(lat), numOrNull(lng), early, open.id);
+    }
     return { action: 'out', id: open.id, early_min: early };
   }
   const openOf = async uid => {
     const o = await q1('select * from nv_checkins where user_id = ? and out_at is null and forgot = 0 order by id desc', uid);
     if (!o) return null;
-    const sh = await shiftOf(o.shift_id), limit = sh ? shiftSpan(o.date, sh).end + 90 * 60000 : new Date(o.in_at).getTime() + 16 * 3600e3; // quên ra ca: quá 90 phút sau giờ hết ca (không ca: 16 giờ)
-    if (now().getTime() > limit) { await run('update nv_checkins set forgot = 1 where id = ?', o.id); return null; } // quên ra ca
+    const sh = await shiftOf(o.shift_id), { limit, outAt, note } = autoCloseInfo(o, sh); // quên ra ca: quá 90 phút sau giờ hết ca (không ca: 16 giờ)
+    if (now().getTime() > limit) { await run('update nv_checkins set out_at = ?, forgot = 1, note = ? where id = ?', outAt, note, o.id); return null; }
     return o;
   };
 
@@ -550,10 +570,10 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     let open = null, openShiftPay = null;
     if (openRaw) {
       const sh = openRaw.sh_start ? { start: openRaw.sh_start, end: openRaw.sh_end, pay: openRaw.sh_pay } : null;
-      const limit = sh ? shiftSpan(openRaw.date, sh).end + 90 * 60000 : new Date(openRaw.in_at).getTime() + 16 * 3600e3;
+      const { limit, outAt, note } = autoCloseInfo(openRaw, sh);
       if (t.getTime() > limit) {
-        await run('update nv_checkins set forgot = 1 where id = ?', openRaw.id);
-        for (const ck of checkins) if (ck.id === openRaw.id) ck.forgot = 1;
+        await run('update nv_checkins set out_at = ?, forgot = 1, note = ? where id = ?', outAt, note, openRaw.id);
+        for (const ck of checkins) if (ck.id === openRaw.id) { ck.out_at = outAt; ck.forgot = 1; ck.note = note; }
       } else {
         const { sh_start, sh_end, sh_pay, ...cleanOpen } = openRaw;
         open = cleanOpen;
@@ -574,14 +594,25 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     return { now: t.toISOString(), date: today, shifts, multi: brs.length > 1, checkins, open,
       gps_required: brs.some(b => hasGps(setMap.get(b.id) || BRANCH_SETTINGS)), radius: hasGps(rs) ? Number(rs.radius) : 0, live };
   });
-  R('POST', '/api/clock', async ({ user, body }) => { const open = await openOf(user.id); return open ? await clockOut(open, body) : await clockIn(user, body); });
+  R('POST', '/api/clock', async ({ user, body }) => await tx(async () => {
+    await run('select pg_advisory_xact_lock(?)', 904200000 + user.id);
+    const last = await q1('select in_at, out_at from nv_checkins where user_id = ? order by id desc limit 1', user.id);
+    const lastTs = last ? Math.max(Date.parse(last.in_at) || 0, last.out_at ? (Date.parse(last.out_at) || 0) : 0) : 0;
+    const elapsed = now().getTime() - lastTs;
+    if (lastTs && elapsed >= 0 && elapsed < CLOCK_COOLDOWN_MS) {
+      const wait = Math.max(1, Math.ceil((CLOCK_COOLDOWN_MS - elapsed) / 1000));
+      throw bad(`Bạn vừa chấm công xong, vui lòng chờ ${wait} giây rồi thử lại.`, 429);
+    }
+    const open = await openOf(user.id);
+    return open ? await clockOut(open, body) : await clockIn(user, body);
+  }));
   R('POST', '/api/chamthay', async c => {
     need(c.user, 'chamthay'); const bid = await B(c);
     const target = await q1("select * from nv_users where id = ? and active = 1 and pending = 0 and role = 'nhanvien'", int(c.body.user_id, 'nhân viên', { min: 1 })); if (!target) throw bad('Không tìm thấy nhân viên', 404);
     await needMember(target.id, bid);
     const open = await openOf(target.id);
     if (open && open.branch_id !== bid) throw bad('Nhân viên này đang làm ở chi nhánh khác');
-    return open ? await clockOut(open, {}, { free: true }) : await clockIn(target, {}, { by: c.user.id, bid });
+    return open ? await clockOut(open, {}, { free: true, by: c.user.id, byName: c.user.name }) : await clockIn(target, {}, { by: c.user.id, bid, byName: c.user.name });
   });
 
   // chức vụ (của chi nhánh đang chọn)
@@ -854,10 +885,21 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     need(c.user, 'bangcong'); await autoLock(); const bid = await B(c), mo = month(c.query.month);
     const [mems, checkins, locked, pos] = await Promise.all([
       membersOf(bid, mo),
-      q(`select c.*, sh.name shift_name, sh.start shift_start, sh."end" shift_end from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.branch_id = ? and c.date between ? and ? order by c.date, c.in_at`, bid, mo + '-01', mo + '-31'),
+      q(`select c.*, sh.name shift_name, sh.start shift_start, sh."end" shift_end, bu.name by_name from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id left join nv_users bu on bu.id = c.by_user_id where c.branch_id = ? and c.date between ? and ? order by c.date, c.in_at`, bid, mo + '-01', mo + '-31'),
       isLocked(bid, mo),
       q('select id, name from nv_positions where branch_id = ?', bid),
     ]);
+    const nowMs = now().getTime();
+    for (const r of checkins) {
+      if (!r.out_at && !r.forgot) {
+        const sh = r.shift_start ? { start: r.shift_start, end: r.shift_end } : null;
+        const { limit, outAt, note } = autoCloseInfo(r, sh);
+        if (nowMs > limit) {
+          r.out_at = outAt; r.forgot = 1; r.note = note;
+          await run('update nv_checkins set out_at = ?, forgot = 1, note = ? where id = ?', outAt, note, r.id);
+        }
+      }
+    }
     const posMap = new Map(pos.map(p => [p.id, p.name]));
     return { users: mems.map(u => ({ id: u.id, name: u.name, position: posMap.get(u.position_id) || '', pay_type: u.pay_type })), checkins, locked };
   });
@@ -1028,7 +1070,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     const days = oneOf(String(query.days || 7), ['7', '30', '90'], 'khoảng ngày') * 1, t = now(), today = dateStr(t), mo = today.slice(0, 7), from = addDays(today, -(days - 1)), nw = nextWeek();
     const minDate = from < mo + '-01' ? from : mo + '-01', needCost = can(c.user, 'luong');
     const [allCks, allStaff, countsRow, payPre] = await Promise.all([
-      q(`select c.id, c.user_id, c.branch_id, c.date, c.shift_id, c.in_at, c.out_at, c.late_min, c.early_min, c.forgot, c.suspect, u.name, sh.name shift_name, sh.pay as shift_pay
+      q(`select c.id, c.user_id, c.branch_id, c.date, c.shift_id, c.in_at, c.out_at, c.late_min, c.early_min, c.forgot, c.suspect, c.note, u.name, sh.name shift_name, sh.start sh_start, sh."end" sh_end, sh.pay as shift_pay
          from nv_checkins c join nv_users u on u.id = c.user_id left join nv_shifts sh on sh.id = c.shift_id
          where c.branch_id = ? and (c.date >= ? or (c.out_at is null and c.forgot = 0)) order by c.in_at`, bid, minDate),
       membersOf(bid),
@@ -1043,6 +1085,16 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
         (select coalesce(json_agg(t), '[]'::json) from (select branch_id, key, value from nv_settings where branch_id = ?) t) as settings`,
         bid, mo, bid, mo, bid) : Promise.resolve(null),
     ]);
+    for (const k of allCks) {
+      if (k.out_at === null && !k.forgot) {
+        const sh = k.sh_start ? { start: k.sh_start, end: k.sh_end } : null;
+        const { limit, outAt, note } = autoCloseInfo(k, sh);
+        if (t.getTime() > limit) {
+          k.out_at = outAt; k.forgot = 1; k.note = note;
+          await run('update nv_checkins set out_at = ?, forgot = 1, note = ? where id = ?', outAt, note, k.id);
+        }
+      }
+    }
     const working = allCks.filter(k => k.out_at === null && !k.forgot).map(({ id, user_id, shift_id, in_at, late_min, suspect, name, shift_name }) => ({ id, user_id, shift_id, in_at, late_min, suspect, name, shift_name }));
     const rows = allCks.filter(k => k.out_at !== null && k.date >= from && k.date <= today);
     const monthRows = allCks.filter(k => k.out_at !== null && k.date >= mo + '-01' && k.date <= mo + '-31');

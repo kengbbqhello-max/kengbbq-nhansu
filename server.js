@@ -228,24 +228,37 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     return null;
   }
 
-  function clockIn(u, { lat, lng, device }, { by = null, bid = null } = {}) {
+  const CLOCK_COOLDOWN_MS = 60_000;
+  const openLimit = (o, sh) => (sh ? shiftSpan(o.date, sh).end.getTime() + 90 * 60000 : new Date(o.in_at).getTime() + 16 * 3600e3);
+  const autoCloseInfo = (o, sh) => {
+    const limit = openLimit(o, sh);
+    const tag = sh ? 'Hệ thống tự đóng do quên chấm ra quá 90p' : 'Hệ thống tự đóng do quên chấm ra quá 16h';
+    const cur = String(o.note || '');
+    const note = (cur.includes('Hệ thống tự đóng') ? cur : cur ? `${cur} · ${tag}` : tag).slice(0, 200);
+    return { limit, outAt: new Date(limit).toISOString(), note };
+  };
+
+  function clockIn(u, { lat, lng, device }, { by = null, bid = null, byName = '' } = {}) {
     const t = now(), today = dateStr(t), proxy = bid !== null;
     const used = new Set(q('select shift_id from checkins where user_id = ? and date = ?', u.id, today).map(r => r.shift_id));
     const rows = q(`select sh.* from roster r join shifts sh on sh.id = r.shift_id where r.user_id = ? and r.date = ? and r.status = 'duyet' ${proxy ? 'and sh.branch_id = ' + bid : ''} order by sh.start`, u.id, today).filter(r => !used.has(r.id));
     let pick = null, branch = null;
     if (proxy) { pick = rows.find(sh => t <= shiftSpan(today, sh).end) || rows[0] || null; branch = pick?.branch_id ?? bid; }
     else {
-      pick = rows.find(sh => { const sp = shiftSpan(today, sh); return t >= sp.start - Number(S(sh.branch_id).early_limit) * 60000 && t <= sp.end; }) || null;
+      pick = rows.find(sh => { const sp = shiftSpan(today, sh); return t >= sp.start.getTime() - Number(S(sh.branch_id).early_limit) * 60000 && t <= sp.end; }) || null;
       if (pick) { branch = pick.branch_id; gpsCheck(S(branch), lat, lng); }
       else {
+        const upcoming = rows.find(sh => t < shiftSpan(today, sh).start.getTime() - Number(S(sh.branch_id).early_limit) * 60000);
+        if (upcoming) {
+          const sp = shiftSpan(today, upcoming), early = Number(S(upcoming.branch_id).early_limit) * 60000;
+          throw bad(`Chưa đến giờ vào ca. ${upcoming.name} (${branchName(upcoming.branch_id)}) bắt đầu lúc ${upcoming.start}, bạn chấm được từ ${new Date(sp.start.getTime() - early).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })}.`);
+        }
         const gio = q("select branch_id from members where user_id = ? and pay_type = 'gio' order by is_main desc", u.id).map(r => r.branch_id); // trả theo giờ thì được chấm không cần ca
         if (gio.length) {
           let err; for (const b of gio) { try { gpsCheck(S(b), lat, lng); branch = b; break; } catch (e) { err ||= e; } }
           if (branch === null) throw err;
         } else {
           if (!rows.length) throw bad('Hôm nay bạn chưa có ca. Hãy chờ quản lý xếp ca, hoặc gửi xin duyệt chấm công bù.');
-          const first = rows[0], sp = shiftSpan(today, first), early = Number(S(first.branch_id).early_limit) * 60000;
-          if (t < sp.start - early) throw bad(`Chưa đến giờ chấm công. ${first.name} (${branchName(first.branch_id)}) bắt đầu lúc ${first.start}, bạn chấm được từ ${new Date(sp.start - early).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' })}.`);
           throw bad('Đã quá giờ ca nên không chấm vào được nữa. Hãy gửi xin duyệt chấm công bù.');
         }
       }
@@ -253,22 +266,29 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     const dev = String(device || '').slice(0, 64) || null;
     const suspect = dev && q1('select 1 from checkins where date = ? and device = ? and user_id <> ?', today, dev, u.id) ? 1 : 0;
     const inAt = t.toISOString(), late = lateMinutes(inAt, pick, today, Number(S(branch).grace));
-    const r = run('insert into checkins (user_id, branch_id, date, shift_id, in_at, in_lat, in_lng, late_min, suspect, device, by_user_id) values (?,?,?,?,?,?,?,?,?,?,?)',
-      u.id, branch, today, pick?.id ?? null, inAt, numOrNull(lat), numOrNull(lng), late, suspect, dev, by);
+    const note = proxy ? (byName ? `Chấm vào thay: ${byName}` : 'Chấm vào thay').slice(0, 200) : '';
+    const r = run('insert into checkins (user_id, branch_id, date, shift_id, in_at, in_lat, in_lng, late_min, suspect, device, by_user_id, note) values (?,?,?,?,?,?,?,?,?,?,?,?)',
+      u.id, branch, today, pick?.id ?? null, inAt, numOrNull(lat), numOrNull(lng), late, suspect, dev, by, note);
     return { action: 'in', id: Number(r.lastInsertRowid), shift: pick?.name || null, branch: branchName(branch), late_min: late, suspect };
   }
-  function clockOut(open, { lat, lng }, { free = false } = {}) {
+  function clockOut(open, { lat, lng }, { free = false, by = null, byName = '' } = {}) {
     const s = S(open.branch_id), t = now();
     if (!free) gpsCheck(s, lat, lng);
     const sh = shiftOf(open.shift_id), outAt = t.toISOString(), early = earlyMinutes(outAt, sh, open.date, Number(s.grace));
-    run('update checkins set out_at = ?, out_lat = ?, out_lng = ?, early_min = ? where id = ?', outAt, numOrNull(lat), numOrNull(lng), early, open.id);
+    if (free && by) {
+      const tag = byName ? `Chấm ra thay: ${byName}` : 'Chấm ra thay';
+      const note = (open.note ? `${open.note} · ${tag}` : tag).slice(0, 200);
+      run('update checkins set out_at = ?, out_lat = ?, out_lng = ?, early_min = ?, by_user_id = coalesce(by_user_id, ?), note = ? where id = ?', outAt, numOrNull(lat), numOrNull(lng), early, by, note, open.id);
+    } else {
+      run('update checkins set out_at = ?, out_lat = ?, out_lng = ?, early_min = ? where id = ?', outAt, numOrNull(lat), numOrNull(lng), early, open.id);
+    }
     return { action: 'out', id: open.id, early_min: early };
   }
   const openOf = uid => {
     const o = q1('select * from checkins where user_id = ? and out_at is null and forgot = 0 order by id desc', uid);
     if (!o) return null;
-    const sh = shiftOf(o.shift_id), limit = sh ? shiftSpan(o.date, sh).end + 90 * 60000 : new Date(o.in_at).getTime() + 16 * 3600e3; // quên ra ca: quá 90 phút sau giờ hết ca (không ca: 16 giờ)
-    if (now().getTime() > limit) { run('update checkins set forgot = 1 where id = ?', o.id); return null; } // quên ra ca
+    const sh = shiftOf(o.shift_id), { limit, outAt, note } = autoCloseInfo(o, sh); // quên ra ca: quá 90 phút sau giờ hết ca (không ca: 16 giờ)
+    if (now().getTime() > limit) { run('update checkins set out_at = ?, forgot = 1, note = ? where id = ?', outAt, note, o.id); return null; }
     return o;
   };
 
@@ -424,14 +444,24 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     return { now: t.toISOString(), date: today, shifts, multi: brs.length > 1, checkins: q('select c.*, sh.name shift_name from checkins c left join shifts sh on sh.id = c.shift_id where c.user_id = ? and c.date = ? order by c.id', user.id, today), open,
       gps_required: brs.some(b => hasGps(S(b.id))), radius: hasGps(rs) ? Number(rs.radius) : 0, live: liveOf(open) };
   });
-  R('POST', '/api/clock', ({ user, body }) => { const open = openOf(user.id); return open ? clockOut(open, body) : clockIn(user, body); });
+  R('POST', '/api/clock', ({ user, body }) => {
+    const last = q1('select in_at, out_at from checkins where user_id = ? order by id desc limit 1', user.id);
+    const lastTs = last ? Math.max(Date.parse(last.in_at) || 0, last.out_at ? (Date.parse(last.out_at) || 0) : 0) : 0;
+    const elapsed = now().getTime() - lastTs;
+    if (lastTs && elapsed >= 0 && elapsed < CLOCK_COOLDOWN_MS) {
+      const wait = Math.max(1, Math.ceil((CLOCK_COOLDOWN_MS - elapsed) / 1000));
+      throw bad(`Bạn vừa chấm công xong, vui lòng chờ ${wait} giây rồi thử lại.`, 429);
+    }
+    const open = openOf(user.id);
+    return open ? clockOut(open, body) : clockIn(user, body);
+  });
   R('POST', '/api/chamthay', c => {
     need(c.user, 'chamthay'); const bid = B(c);
     const target = q1("select * from users where id = ? and active = 1 and pending = 0 and role = 'nhanvien'", int(c.body.user_id, 'nhân viên', { min: 1 })); if (!target) throw bad('Không tìm thấy nhân viên', 404);
     needMember(target.id, bid);
     const open = openOf(target.id);
     if (open && open.branch_id !== bid) throw bad('Nhân viên này đang làm ở chi nhánh khác');
-    return open ? clockOut(open, {}, { free: true }) : clockIn(target, {}, { by: c.user.id, bid });
+    return open ? clockOut(open, {}, { free: true, by: c.user.id, byName: c.user.name }) : clockIn(target, {}, { by: c.user.id, bid, byName: c.user.name });
   });
 
   // chức vụ (của chi nhánh đang chọn)
@@ -637,9 +667,21 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   // bảng công
   R('GET', '/api/bangcong', c => {
     need(c.user, 'bangcong'); const bid = B(c), mo = month(c.query.month);
+    const checkins = q(`select c.*, sh.name shift_name, sh.start shift_start, sh.end shift_end, bu.name by_name from checkins c left join shifts sh on sh.id = c.shift_id left join users bu on bu.id = c.by_user_id where c.branch_id = ? and c.date like ? order by c.date, c.in_at`, bid, mo + '%');
+    const nowMs = now().getTime();
+    for (const r of checkins) {
+      if (!r.out_at && !r.forgot) {
+        const sh = r.shift_start ? { start: r.shift_start, end: r.shift_end } : null;
+        const { limit, outAt, note } = autoCloseInfo(r, sh);
+        if (nowMs > limit) {
+          r.out_at = outAt; r.forgot = 1; r.note = note;
+          run('update checkins set out_at = ?, forgot = 1, note = ? where id = ?', outAt, note, r.id);
+        }
+      }
+    }
     return {
       users: membersOf(bid, mo).map(u => ({ id: u.id, name: u.name, position: posName(u.position_id), pay_type: u.pay_type })),
-      checkins: q(`select c.*, sh.name shift_name, sh.start shift_start, sh.end shift_end from checkins c left join shifts sh on sh.id = c.shift_id where c.branch_id = ? and c.date like ? order by c.date, c.in_at`, bid, mo + '%'),
+      checkins,
       locked: isLocked(bid, mo),
     };
   });
@@ -744,7 +786,14 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   R('GET', '/api/dashboard', c => {
     need(c.user, 'dashboard'); const bid = B(c), { query } = c;
     const days = oneOf(String(query.days || 7), ['7', '30', '90'], 'khoảng ngày') * 1, t = now(), today = dateStr(t), mo = today.slice(0, 7);
-    const working = q(`select c.id, c.user_id, c.shift_id, c.in_at, c.late_min, c.suspect, u.name, sh.name shift_name from checkins c join users u on u.id = c.user_id left join shifts sh on sh.id = c.shift_id where c.out_at is null and c.forgot = 0 and c.branch_id = ? order by c.in_at`, bid);
+    const rawWorking = q(`select c.id, c.user_id, c.date, c.shift_id, c.in_at, c.late_min, c.suspect, c.note, u.name, sh.name shift_name, sh.start sh_start, sh.end sh_end from checkins c join users u on u.id = c.user_id left join shifts sh on sh.id = c.shift_id where c.out_at is null and c.forgot = 0 and c.branch_id = ? order by c.in_at`, bid);
+    const working = [];
+    for (const k of rawWorking) {
+      const sh = k.sh_start ? { start: k.sh_start, end: k.sh_end } : null;
+      const { limit, outAt, note } = autoCloseInfo(k, sh);
+      if (t.getTime() > limit) run('update checkins set out_at = ?, forgot = 1, note = ? where id = ?', outAt, note, k.id);
+      else working.push({ id: k.id, user_id: k.user_id, shift_id: k.shift_id, in_at: k.in_at, late_min: k.late_min, suspect: k.suspect, name: k.name, shift_name: k.shift_name });
+    }
     const from = addDays(today, -(days - 1)), rows = q('select date, in_at, out_at, late_min, user_id from checkins where branch_id = ? and date between ? and ? and out_at is not null', bid, from, today);
     const perDay = []; for (let i = 0; i < days; i++) { const d = addDays(from, i), r = rows.filter(x => x.date === d); perDay.push({ date: d, hours: Math.round(r.reduce((x, k) => x + (new Date(k.out_at) - new Date(k.in_at)) / 3600e3, 0) * 10) / 10, people: new Set(r.map(k => k.user_id)).size }); }
     const monthRows = q('select c.*, u.name from checkins c join users u on u.id = c.user_id where c.branch_id = ? and c.date like ? and c.out_at is not null', bid, mo + '%');

@@ -1,6 +1,6 @@
 // Các màn hình của nhân viên: trang chủ (chấm công + lương), đăng ký ca, lịch ca, xin xét duyệt, đánh giá của tôi.
 import { $, $$, api, post, esc, vnd, num, hhmm, dmy, dmyFull, today, addDays, monday, dow, monthOf, shc, back, REQ, REQ_ICON, statusBadge, payslipHtml, bankLine,
-  toast, safe, modal, ic, gi, ctx, evalBody, bindEvalBody } from '/core.js';
+  toast, safe, modal, confirmBox, ic, gi, ctx, evalBody, bindEvalBody } from '/core.js';
 
 const makeId = () => {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
@@ -61,7 +61,7 @@ function paintHome(el, mo, [t, pay, slips], stale) {
   const liveNow = () => !t.live ? 0 : t.live.type === 'ca' ? t.live.amount : Math.round(Math.max(0, Date.now() + offset - new Date(open.in_at)) / 3600e3 * t.live.rate); // cùng cách làm tròn với bảng lương
   const shiftRows = t.shifts.map(s => {
     const c = t.checkins.find(c => c.shift_id === s.shift_id);
-    const st = !c ? '<span class="badge">Chưa chấm</span>' : c.out_at ? '<span class="badge ok">Xong ca</span>' : '<span class="badge warn">Đang làm</span>';
+    const st = !c ? '<span class="badge">Chưa chấm</span>' : c.forgot ? '<span class="badge bad">Hệ thống tự đóng (quên ra >90p)</span>' : c.out_at ? '<span class="badge ok">Xong ca</span>' : '<span class="badge warn">Đang làm</span>';
     return `<li><span>${gi('clock')}</span><div><b>${esc(s.name)}${t.multi ? ' · ' + esc(shortBr(s.branch_name)) : ''}</b><div class="muted">${s.start} – ${s.end}${c ? ` · vào ${hhmm(c.in_at)}${c.out_at ? ' · ra ' + hhmm(c.out_at) : ''}${c.late_min ? ` · trễ ${c.late_min} phút` : ''}` : ''}</div></div>${st}</li>`;
   });
   el.innerHTML = `<div class="hero-clock">
@@ -76,8 +76,10 @@ function paintHome(el, mo, [t, pay, slips], stale) {
     <div class="card"><h2>${gi('receipt')} Phiếu lương</h2>${slips.length ? `<ul class="list">${slips.map(s => `<li class="click" data-slip="${s.month}"><span>${gi('receipt')}</span><div><b>Tháng ${monthName(s.month)}</b><div class="muted">Tổng ${vnd(s.total)} · còn nhận ${vnd(s.due)}</div></div>${ic('arrow')}</li>`).join('')}</ul>` : '<p class="muted">Quản lý sẽ gửi phiếu lương cho bạn sau khi chốt tháng.</p>'}</div>`;
   clearInterval(tick); tick = setInterval(() => { const c = $('#clock'); if (!c) return clearInterval(tick); c.textContent = clock(); const l = $('#live'); if (l) l.textContent = vnd(liveNow()); }, 1000);
   $('#go').onclick = safe(async () => {
+    if (open && !await confirmBox('Xác nhận chấm công ra?')) return;
     const b = $('#go'), lbl = b?.querySelector('span'), origText = lbl?.textContent || '';
     b.disabled = true;
+    let ok = false;
     try {
       if (t.gps_required && lbl) lbl.textContent = 'Đang lấy vị trí…';
       const pos = t.gps_required ? await getPos() : {};
@@ -90,9 +92,11 @@ function paintHome(el, mo, [t, pay, slips], stale) {
         if (pos._gpsErr && e?.status === 400 && /vị trí|GPS/i.test(String(e.message || ''))) throw new Error(gpsErrMsg(pos._gpsErr));
         throw e;
       }
+      ok = true;
       toast(r.action === 'in' ? `Đã chấm vào${r.shift ? ' · ' + r.shift : ''}${r.late_min ? ` · trễ ${r.late_min} phút` : ''}${r.suspect ? ' · máy này vừa chấm cho người khác, quản lý sẽ kiểm tra' : ''}` : 'Đã chấm ra. Cảm ơn bạn!');
-      clearInterval(tick); trangChu(el);
-    } finally { if (lbl) lbl.textContent = origText; b.disabled = false; }
+      clearInterval(tick);
+      await trangChu(el);
+    } finally { if (!ok) { if (lbl) lbl.textContent = origText; b.disabled = false; } }
   });
   $$('[data-slip]', el).forEach(li => li.onclick = safe(async () => {
     const p = await api('/api/payslips/' + li.dataset.slip);

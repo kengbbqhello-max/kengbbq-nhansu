@@ -108,23 +108,29 @@ test('chức vụ và nhân viên mới thuộc đúng chi nhánh', async () => 
   close();
 });
 
-test('chấm công: cần có ca, GPS theo từng chi nhánh', async () => {
-  const { client, close } = await boot(), admin = await client('admin', 'ql1');
-  const pos = (await admin.get('/api/positions')).data[0].id;
-  const created = await admin.post('/api/users', { name: 'Test A', username: 'testa', password: 'abcdef', position_id: pos, pay_type: 'ca', rate: 100000, active: true });
-  const staff = await client('staff'); assert.equal((await staff.login('testa', 'abcdef')).status, 200);
-  let r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /chưa có ca/);
-  const sh = await admin.post('/api/shifts', { name: 'Ca cả ngày', start: '00:00', end: '23:59', pay: 200000 });
-  await admin.post('/api/roster/set', { user_id: created.data.id, date: today(), shift_ids: [sh.data.id] });
-  await admin.post('/api/settings', { site_lat: '10.77', site_lng: '106.70', radius: '100' }); // GPS của chi nhánh 1
-  r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /vị trí/);
-  r = await staff.post('/api/clock', { lat: 10.9, lng: 106.9 }); assert.equal(r.status, 400); assert.match(r.data.error, /vượt giới hạn/);
-  r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 200); assert.equal(r.data.action, 'in'); assert.equal(r.data.branch, 'Kẻng BBQ Quận 1');
-  r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.data.action, 'out');
-  const sec = (await admin.get('/api/luong?month=' + today().slice(0, 7))).data.list.find(p => p.user_id === created.data.id).sec;
-  assert.equal(sec.base, 200000);
-  const wk = (await staff.get('/api/roster/week?from=' + today())).data; assert.ok(wk.rows.some(x => x.user_id === created.data.id)); assert.equal(wk.branch.id, 1);
-  close();
+test('chấm công: cần có ca, GPS theo từng chi nhánh, chặn bấm đúp 60 giây', async () => {
+  const { client, close } = await boot();
+  try {
+    const t0 = new Date();
+    fake = t0;
+    const admin = await client('admin', 'ql1');
+    const pos = (await admin.get('/api/positions')).data[0].id;
+    const created = await admin.post('/api/users', { name: 'Test A', username: 'testa', password: 'abcdef', position_id: pos, pay_type: 'ca', rate: 100000, active: true });
+    const staff = await client('staff'); assert.equal((await staff.login('testa', 'abcdef')).status, 200);
+    let r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /chưa có ca/);
+    const sh = await admin.post('/api/shifts', { name: 'Ca cả ngày', start: '00:00', end: '23:59', pay: 200000 });
+    await admin.post('/api/roster/set', { user_id: created.data.id, date: today(), shift_ids: [sh.data.id] });
+    await admin.post('/api/settings', { site_lat: '10.77', site_lng: '106.70', radius: '100' }); // GPS của chi nhánh 1
+    r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /vị trí/);
+    r = await staff.post('/api/clock', { lat: 10.9, lng: 106.9 }); assert.equal(r.status, 400); assert.match(r.data.error, /vượt giới hạn/);
+    r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 200); assert.equal(r.data.action, 'in'); assert.equal(r.data.branch, 'Kẻng BBQ Quận 1');
+    r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 429); assert.match(r.data.error, /vừa chấm công/);
+    fake = new Date(t0.getTime() + 65_000);
+    r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 200); assert.equal(r.data.action, 'out');
+    const sec = (await admin.get('/api/luong?month=' + today().slice(0, 7))).data.list.find(p => p.user_id === created.data.id).sec;
+    assert.equal(sec.base, 200000);
+    const wk = (await staff.get('/api/roster/week?from=' + today())).data; assert.ok(wk.rows.some(x => x.user_id === created.data.id)); assert.equal(wk.branch.id, 1);
+  } finally { fake = null; close(); }
 });
 
 test('đăng ký ca: mở từ thứ 6, nhân viên 2 chi nhánh thấy ca cả hai', async () => {

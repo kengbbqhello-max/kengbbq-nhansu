@@ -108,23 +108,31 @@ test('chức vụ và nhân viên mới thuộc đúng chi nhánh', async () => 
   close();
 });
 
-test('chấm công: cần có ca, GPS theo từng chi nhánh', async () => {
-  const { client, close } = await boot(), admin = await client('admin', 'ql1');
-  const pos = (await admin.get('/api/positions')).data[0].id;
-  const created = await admin.post('/api/users', { name: 'Test A', username: 'testa', password: 'abcdef', position_id: pos, pay_type: 'ca', rate: 100000, active: true });
-  const staff = await client('staff'); assert.equal((await staff.login('testa', 'abcdef')).status, 200);
-  let r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /chưa có ca/);
-  const sh = await admin.post('/api/shifts', { name: 'Ca cả ngày', start: '00:00', end: '23:59', pay: 200000 });
-  await admin.post('/api/roster/set', { user_id: created.data.id, date: today(), shift_ids: [sh.data.id] });
-  await admin.post('/api/settings', { site_lat: '10.77', site_lng: '106.70', radius: '100' }); // GPS của chi nhánh 1
-  r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /vị trí/);
-  r = await staff.post('/api/clock', { lat: 10.9, lng: 106.9 }); assert.equal(r.status, 400); assert.match(r.data.error, /vượt giới hạn/);
-  r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 200); assert.equal(r.data.action, 'in'); assert.equal(r.data.branch, 'Kẻng BBQ Quận 1');
-  r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.data.action, 'out');
-  const sec = (await admin.get('/api/luong?month=' + today().slice(0, 7))).data.list.find(p => p.user_id === created.data.id).sec;
-  assert.equal(sec.base, 200000);
-  const wk = (await staff.get('/api/roster/week?from=' + today())).data; assert.ok(wk.rows.some(x => x.user_id === created.data.id)); assert.equal(wk.branch.id, 1);
-  close();
+test('chấm công: cần có ca, GPS theo từng chi nhánh, chặn bấm đúp 60 giây', async () => {
+  const { client, close } = await boot();
+  try {
+    const t0 = new Date();
+    fake = t0;
+    const admin = await client('admin', 'ql1');
+    const pos = (await admin.get('/api/positions')).data[0].id;
+    const created = await admin.post('/api/users', { name: 'Test A', username: 'testa', password: 'abcdef', position_id: pos, pay_type: 'ca', rate: 100000, active: true });
+    const staff = await client('staff'); assert.equal((await staff.login('testa', 'abcdef')).status, 200);
+    let r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /chưa có ca/);
+    const sh = await admin.post('/api/shifts', { name: 'Ca cả ngày', start: '00:00', end: '23:59', pay: 200000 });
+    await admin.post('/api/roster/set', { user_id: created.data.id, date: today(), shift_ids: [sh.data.id] });
+    await admin.post('/api/settings', { site_lat: '10.77', site_lng: '106.70', radius: '100' }); // GPS của chi nhánh 1
+    r = await staff.post('/api/clock', {}); assert.equal(r.status, 400); assert.match(r.data.error, /vị trí/);
+    r = await staff.post('/api/clock', { lat: 10.9, lng: 106.9 }); assert.equal(r.status, 400); assert.match(r.data.error, /vượt giới hạn/);
+    r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 200); assert.equal(r.data.action, 'in'); assert.equal(r.data.branch, 'Kẻng BBQ Quận 1');
+    // Bấm đúp ngay sau đó (< 60s) bị chặn 429
+    r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 429); assert.match(r.data.error, /vừa chấm công/);
+    // Sau 65 giây thì chấm ra bình thường
+    fake = new Date(t0.getTime() + 65_000);
+    r = await staff.post('/api/clock', { lat: 10.77, lng: 106.70 }); assert.equal(r.status, 200); assert.equal(r.data.action, 'out');
+    const sec = (await admin.get('/api/luong?month=' + today().slice(0, 7))).data.list.find(p => p.user_id === created.data.id).sec;
+    assert.equal(sec.base, 200000);
+    const wk = (await staff.get('/api/roster/week?from=' + today())).data; assert.ok(wk.rows.some(x => x.user_id === created.data.id)); assert.equal(wk.branch.id, 1);
+  } finally { fake = null; close(); }
 });
 
 test('đăng ký ca: mở từ thứ 6, nhân viên 2 chi nhánh thấy ca cả hai', async () => {
@@ -547,4 +555,72 @@ test('lockBranch: luôn tính số liệu sống mới nhất thay vì đóng b�
     assert.equal(parsed.locked, false, 'JSON data lưu trong nv_payslips không nhúng locked: true');
     assert.equal(parsed.locked_at, undefined, 'JSON data lưu trong nv_payslips không nhúng locked_at');
   } finally { close(); }
+});
+
+test('quên ra ca sau 90p tự đóng theo giờ +90p có ghi chú; chặn chấm sớm hơn early_limit; chống bấm đúp song song; chấm thay lưu rõ người thao tác', async () => {
+  const { client, close } = await boot();
+  try {
+    fake = new Date('2026-12-27T10:20:00Z'); // 17:20 giờ VN ngày 27/12 (sớm hơn Ca B 18:00 tận 40p, vượt early_limit=15p)
+    const ql1 = await client('admin', 'ql1');
+    const pos = (await ql1.get('/api/positions')).data[0].id;
+    const u = (await ql1.post('/api/users', { name: 'NV Test Clock', username: 'nvclock', password: 'abcdef', position_id: pos, pay_type: 'gio', rate: 25000, active: true })).data;
+    const sh = (await ql1.post('/api/shifts', { name: 'Ca B test', start: '18:00', end: '23:00', pay: 0 })).data;
+    await ql1.post('/api/roster/set', { user_id: u.id, date: '2026-12-27', shift_ids: [sh.id] });
+    await ql1.post('/api/roster/set', { user_id: u.id, date: '2026-12-28', shift_ids: [sh.id] });
+    const st = await client('staff'); assert.equal((await st.login('nvclock', 'abcdef')).status, 200);
+
+    // 0. Nhân viên lương giờ đã có ca xếp, đến sớm hơn early_limit -> báo "Chưa đến giờ vào ca" thay vì đẩy sang Ngoài ca
+    const tooEarly = await st.post('/api/clock', {});
+    assert.equal(tooEarly.status, 400);
+    assert.match(tooEarly.data.error, /Chưa đến giờ vào ca/);
+
+    // 1. Đúng giờ vào ca (18:00 VN): gửi đúp song song 2 request /api/clock cùng lúc -> chỉ 1 thành công, 1 bị chặn 429
+    fake = new Date('2026-12-27T11:00:00Z'); // 18:00 giờ VN ngày 27/12
+    const [r1, r2] = await Promise.all([st.post('/api/clock', {}), st.post('/api/clock', {})]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 429]);
+
+    // 2. Trong vòng 90p sau 23:00 (00:20 sáng 28/12) -> vẫn đang làm
+    fake = new Date('2026-12-27T17:20:00Z'); // 00:20 VN 28/12
+    assert.ok((await st.get('/api/today')).data.open, 'chưa quá 90p thì ca vẫn mở');
+
+    // 3. Quá 90p sau 23:00 (00:35 sáng 28/12) -> /api/dashboard tự đóng ca với giờ ra đúng bằng 23:00 + 90p (00:30 VN), forgot = 1 và ghi chú tự đóng
+    fake = new Date('2026-12-27T17:35:00Z'); // 00:35 VN 28/12
+    const dash = (await ql1.get('/api/dashboard?days=7')).data;
+    assert.ok(!dash.working.some(w => w.user_id === u.id), 'dashboard phải loại ca quá hạn 90p khỏi danh sách đang làm');
+    const bc1 = (await ql1.get('/api/bangcong?month=2026-12')).data.checkins.filter(c => c.user_id === u.id);
+    assert.equal(bc1.length, 1);
+    assert.equal(bc1[0].forgot, 1);
+    assert.equal(bc1[0].out_at, '2026-12-27T17:30:00.000Z', 'giờ tự đóng phải đúng bằng 90p sau kết thúc ca (00:30 VN)');
+    assert.match(bc1[0].note, /Hệ thống tự đóng do quên chấm ra quá 90p/);
+
+    // 4. Chiều 28/12 (18:00 VN): nhân viên bấm chấm công -> phải chấm VÀO ca mới 28/12 (không chấm ra ca cũ)
+    fake = new Date('2026-12-28T11:00:00Z');
+    const in28 = await st.post('/api/clock', {});
+    assert.equal(in28.status, 200); assert.equal(in28.data.action, 'in');
+
+    // 5. Quản lý bấm chấm ra thay lúc 22:00 VN -> lưu by_user_id, by_name và ghi chú Chấm ra thay
+    fake = new Date('2026-12-28T15:00:00Z');
+    const proxyOut = await ql1.post('/api/chamthay', { user_id: u.id });
+    assert.equal(proxyOut.status, 200); assert.equal(proxyOut.data.action, 'out');
+    const bc2 = (await ql1.get('/api/bangcong?month=2026-12')).data.checkins.find(c => c.id === in28.data.id);
+    assert.ok(bc2.by_user_id > 0);
+    assert.ok(bc2.by_name, 'bangcong phải trả về by_name của người chấm thay');
+    assert.match(bc2.note, /Chấm ra thay/);
+
+    // 6. Quản lý bấm chấm vào thay ngày 29/12 (Ngoài ca) -> lưu by_user_id và ghi chú Chấm vào thay; đang làm thì forgot = 0
+    fake = new Date('2026-12-29T11:00:00Z');
+    const proxyIn = await ql1.post('/api/chamthay', { user_id: u.id });
+    assert.equal(proxyIn.status, 200); assert.equal(proxyIn.data.action, 'in');
+    const bc3 = (await ql1.get('/api/bangcong?month=2026-12')).data.checkins.find(c => c.id === proxyIn.data.id);
+    assert.ok(bc3.by_user_id > 0); assert.match(bc3.note, /Chấm vào thay/);
+    assert.equal(bc3.forgot, 0, 'ca đang làm trong bảng công phải có forgot = 0');
+
+    // 7. Quá hạn mở ca (16h cho Ngoài ca) mà chưa mở dashboard/today -> gọi thẳng /api/bangcong tự đóng với out_at = in_at + 16h, forgot = 1 và giữ nguyên ghi chú Chấm vào thay
+    fake = new Date('2026-12-30T11:00:00Z');
+    const bc4 = (await ql1.get('/api/bangcong?month=2026-12')).data.checkins.find(c => c.id === proxyIn.data.id);
+    assert.equal(bc4.forgot, 1, 'gọi thẳng bangcong sau quá hạn phải tự chốt forgot = 1');
+    assert.equal(bc4.out_at, '2026-12-30T03:00:00.000Z', 'Ngoài ca quá 16h phải tự đóng đúng tại in_at + 16h');
+    assert.match(bc4.note, /Chấm vào thay.*Hệ thống tự đóng do quên chấm ra quá 16h/);
+  } finally { fake = null; close(); }
 });
