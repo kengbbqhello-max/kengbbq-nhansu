@@ -12,3 +12,17 @@ export function dayRows(cks, cfg) {
       hours: Math.round(h * 100) / 100, amount, late_min: c.late_min || 0, fine: c.late_min ? fine : 0, forgot: c.forgot ? 1 : 0 };
   });
 }
+
+// Lịch tháng của một nhân viên ở MỘT chi nhánh: trạng thái + giờ + tiền từng ngày (cho quản lý xem ở Bảng lương).
+// cks: mọi lần chấm công của tháng (kể cả chưa ra), roster: ca đã xếp {date, shift_name}, td: hôm nay (YYYY-MM-DD).
+// Trạng thái: dang (đang làm) > quen (quên ra) > di (đi làm) > chua (có ca đã qua mà không chấm) > sap (có ca chưa tới).
+export function lichThang(cks, roster, cfg, td) {
+  const done = dayRows(cks.filter(c => c.out_at), cfg), days = {};
+  const day = d => days[d] ||= { date: d, status: '', hours: 0, amount: 0, fine: 0, late_min: 0, items: [], shifts: [] };
+  for (const r of done) { const x = day(r.date); x.hours += r.hours; x.amount += r.amount; x.fine += r.fine; x.late_min += r.late_min; x.items.push(r); x.status = r.forgot ? 'quen' : 'di'; }
+  for (const c of cks.filter(c => !c.out_at && c.date >= td)) { // chưa ra mà đã qua ngày: hệ thống sẽ tự đóng, không tính là đang làm
+    const x = day(c.date); x.status = 'dang'; x.items.push({ date: c.date, shift_name: c.shift_name || '', in_at: c.in_at, out_at: null, hours: 0, amount: 0, late_min: c.late_min || 0, fine: 0, open: 1 }); }
+  for (const r of roster) { const x = day(r.date); x.shifts.push(r.shift_name); if (!x.status) x.status = r.date < td ? 'chua' : 'sap'; }
+  const list = Object.values(days).map(x => ({ ...x, hours: Math.round(x.hours * 100) / 100 })).sort((a, b) => a.date.localeCompare(b.date));
+  return { days: list, hours: Math.round(list.reduce((a, x) => a + x.hours, 0) * 100) / 100, amount: list.reduce((a, x) => a + x.amount, 0), fine: list.reduce((a, x) => a + x.fine, 0), worked: list.filter(x => x.status === 'di' || x.status === 'quen').length };
+}

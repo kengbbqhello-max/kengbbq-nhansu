@@ -10,7 +10,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { renderSVG } from 'uqr';
 import { edgeCacheJson } from './pg.js';
 import { nvSummary } from './summary.js';
-import { dayRows } from './luong-ngay.js';
+import { dayRows, lichThang } from './luong-ngay.js';
 import { verifySsoWeb, ssoFail } from './sso.js';
 import { signSession, verifySession, persistRevoke, syncRevocations, cookieStr } from './session-cookie.js';
 
@@ -944,6 +944,14 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     const [cks, p] = await Promise.all([q(`select c.date, c.branch_id, c.in_at, c.out_at, c.late_min, c.forgot, sh.name shift_name, sh.pay shift_pay, m.pay_type, m.rate from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id left join nv_members m on m.user_id = c.user_id and m.branch_id = c.branch_id where c.user_id = ? and c.date between ? and ? and c.out_at is not null order by c.date, c.in_at`, user.id, mo + '-01', mo + '-31'), slip(user, mo)]);
     const cf = {}; for (const b of new Set(cks.map(c => c.branch_id))) { const s = await S(b); cf[b] = { std: Number(s.std_days) || 26, fine: Number(s.late_fine) || 0, name: await branchName(b) }; }
     return { month: mo, rows: dayRows(cks, b => cf[b]), sections: p.sections.map(s => ({ branch_name: s.branch_name, base: s.base, late_fine: s.late_fine, plus: s.plus, minus: s.minus, subtotal: s.subtotal })), total: p.total, advance: p.advance, paid: p.paid, due: p.due, locked: p.locked };
+  });
+// Lịch tháng của một nhân viên tại chi nhánh đang chọn: trạng thái, giờ, tiền từng ngày (quản lý có quyền lương).
+  R('GET', '/api/luong/lich', async c => {
+    need(c.user, 'luong'); const bid = await B(c), mo = month(c.query.month), uid = int(c.query.user_id, 'nhân viên', { min: 1 }), m = await needMember(uid, bid);
+    const cks = await q(`select c.date, c.branch_id, c.in_at, c.out_at, c.late_min, c.forgot, sh.name shift_name, sh.pay shift_pay, ? pay_type, ? rate from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id where c.user_id = ? and c.branch_id = ? and c.date between ? and ? and (c.out_at is not null or c.forgot = 0) order by c.date, c.in_at`, m.pay_type, m.rate, uid, bid, mo + '-01', mo + '-31');
+    const roster = await q(`select r.date, sh.name shift_name from nv_roster r join nv_shifts sh on sh.id = r.shift_id where r.user_id = ? and sh.branch_id = ? and r.status = 'duyet' and r.date between ? and ? order by r.date, sh.start`, uid, bid, mo + '-01', mo + '-31');
+    const s = await S(bid), cf = { std: Number(s.std_days) || 26, fine: Number(s.late_fine) || 0, name: await branchName(bid) };
+    return { month: mo, user_id: uid, pay_type: m.pay_type, ...lichThang(cks, roster, () => cf, dateStr(now())) };
   });
   R('POST', '/api/luong/adjust', async c => {
     need(c.user, 'luong'); const bid = await B(c), mo = month(c.body.month), uid = int(c.body.user_id, 'nhân viên', { min: 1 }); await needMember(uid, bid); await assertOpen(bid, mo);

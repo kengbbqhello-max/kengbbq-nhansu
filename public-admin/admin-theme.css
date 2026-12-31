@@ -16,3 +16,14 @@ body{background:var(--bg)}
 .ev-chips button.on.sc-b{background:#6b9a2f !important}
 .ev-chips button.on.sc-c{background:#d28a1c !important}
 .ev-chips button.on.sc-d{background:#c0432b !important}
+
+/* Lịch tháng của một nhân viên (Bảng lương) */
+.lt-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:5px;margin:10px 0;text-align:center}
+.lt-cell{position:relative;min-height:54px;padding:4px 2px;border-radius:10px;border:1px solid var(--line,#e5ddd3);background:#f3efea;color:inherit;display:flex;flex-direction:column;align-items:center;gap:2px;font:inherit;cursor:pointer}
+.lt-cell b{font-size:.85rem}.lt-cell span{font-size:.72rem;font-weight:600;min-height:1em}
+.lt-today{outline:2px solid #7a4a2a}
+.lt-di,.lt-sw.lt-di{background:#7cc06a;color:#fff}.lt-dang,.lt-sw.lt-dang{background:#3b6fe0;color:#fff}.lt-quen,.lt-sw.lt-quen{background:#e0a030;color:#fff}
+.lt-chua,.lt-sw.lt-chua{background:#d9534f;color:#fff}.lt-sap,.lt-sw.lt-sap{background:#fff;border:1px dashed #b9a48f;color:inherit}
+.lt-dot{position:absolute;top:4px;right:5px;width:7px;height:7px;border-radius:50%;background:#7b3fc4;display:inline-block}
+.lt-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.78rem;margin:6px 0}.lt-legend span{display:inline-flex;align-items:center;gap:5px}
+.lt-sw{width:12px;height:12px;border-radius:4px;display:inline-block}.lt-legend .lt-dot{position:static;width:9px;height:9px}

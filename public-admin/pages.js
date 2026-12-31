@@ -219,12 +219,38 @@ function paintBangLuong(el, { locked, list, confirm }) {
   });
   $$('tr.click', el).forEach(tr => tr.onclick = () => slip(list.find(p => p.user_id === Number(tr.dataset.u)), () => bangLuong(el)));
 }
+// Lịch tháng của một nhân viên: mỗi ô tô màu theo trạng thái, hiện giờ công và tiền; bấm ngày xem chi tiết, tải Excel.
+const LT = { di: ['Đi làm', 'lt-di'], dang: ['Đang làm', 'lt-dang'], quen: ['Quên chấm ra', 'lt-quen'], chua: ['Chưa chấm', 'lt-chua'], sap: ['Có ca sắp tới', 'lt-sap'] };
+const kfmt = n => n >= 1000 ? (Math.round(n / 100) / 10).toString().replace('.', ',') + 'K' : String(n);
+async function lichThang(uid, name) {
+  const d = await api(`/api/luong/lich?user_id=${uid}&month=${lgMonth}`), by = Object.fromEntries(d.days.map(x => [x.date, x]));
+  const first = lgMonth + '-01', lead = (new Date(first + 'T00:00:00Z').getUTCDay() + 6) % 7, n = new Date(Date.UTC(+lgMonth.slice(0, 4), +lgMonth.slice(5), 0)).getUTCDate();
+  const cell = i => { const dt = lgMonth + '-' + String(i).padStart(2, '0'), x = by[dt], has = x && (x.hours || x.amount);
+    return `<button type="button" class="lt-cell ${LT[x?.status]?.[1] || ''} ${dt === today() ? 'lt-today' : ''}" data-d="${dt}"><b>${i}</b><span>${has ? num(x.hours) + 'h' : ''}</span><span>${has ? kfmt(x.amount - x.fine) : ''}</span>${x?.late_min ? '<i class="lt-dot"></i>' : ''}</button>`; };
+  const m = modal(`<h2>${esc(name)} · ${monthLabel(lgMonth)}</h2>
+    <div class="lt-grid">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<small class="muted">${x}</small>`).join('')}${'<i></i>'.repeat(lead)}${Array.from({ length: n }, (_, i) => cell(i + 1)).join('')}</div>
+    <div class="lt-legend">${Object.values(LT).map(([t, c]) => `<span><i class="lt-sw ${c}"></i>${t}</span>`).join('')}<span><i class="lt-dot"></i>Đi trễ</span></div>
+    <div id="lt-info" class="muted" style="min-height:44px">Bấm vào một ngày để xem chi tiết.</div>
+    <div class="kpis"><div class="tile"><div class="muted">Ngày công</div><div class="big">${d.worked}</div></div><div class="tile"><div class="muted">Tổng giờ</div><div class="big">${num(d.hours)}</div></div>
+      <div class="tile accent"><div class="muted">Tiền công (trừ phạt trễ)</div><div class="big">${vnd(d.amount - d.fine)}</div></div></div>
+    <p class="muted" style="margin-top:0">Tiền theo ngày chưa gồm thưởng, phụ cấp, khoản trừ khác của cả tháng (xem trong phiếu lương).${d.pay_type === 'thang' ? ' Lương tháng chia đều theo số ngày chuẩn.' : ''}</p>
+    <div class="row"><button id="ltxl">${ic('upload')} Tải Excel</button><button data-close>Đóng</button></div>`, 'dlg-lg');
+  $$('.lt-cell', m).forEach(b => b.onclick = () => { const x = by[b.dataset.d]; $('#lt-info', m).innerHTML = !x ? `<b>${dow(b.dataset.d)} ${dmy(b.dataset.d)}</b>: không có ca, không chấm công.` :
+    `<b>${dow(x.date)} ${dmy(x.date)}</b> · ${LT[x.status][0]}${x.items.map(r => `<div>${esc(r.shift_name || 'Ngoài ca')} · ${hhmm(r.in_at)}–${r.out_at ? hhmm(r.out_at) : 'đang làm'}${r.out_at ? ` (${num(r.hours)} giờ) · ${vnd(r.amount)}` : ''}${r.late_min ? ` · <span class="minus">trễ ${r.late_min} phút${r.fine ? ', phạt ' + vnd(r.fine) : ''}</span>` : ''}</div>`).join('')}${!x.items.length ? `<div>Có ca ${esc(x.shifts.join(', '))}, chưa chấm công.</div>` : ''}`; });
+  $('#ltxl', m).onclick = safe(async () => {
+    const { buildXlsx } = await import('/xlsx-lite.js');
+    const rows = d.days.flatMap(x => x.items.length ? x.items.map(r => [x.date, dow(x.date), LT[x.status][0], r.shift_name || 'Ngoài ca', hhmm(r.in_at), r.out_at ? hhmm(r.out_at) : '', r.hours, r.amount, r.late_min, r.fine]) : [[x.date, dow(x.date), LT[x.status][0], x.shifts.join(', '), '', '', 0, 0, 0, 0]]);
+    rows.push(['Tổng', '', '', '', '', '', d.hours, d.amount, '', d.fine]);
+    download(new Blob([buildXlsx([sheetOf('Lich_thang', [['Ngày', 'text'], ['Thứ', 'text'], ['Trạng thái', 'text'], ['Ca', 'text'], ['Giờ vào', 'text'], ['Giờ ra', 'text'], ['Giờ làm', 'qty'], ['Tiền công', 'money'], ['Phút trễ', 'int'], ['Phạt trễ', 'money']], rows)])], { type: XLSX_T }), `keng-nv_lich-${name.replace(/\s+/g, '-')}_${lgMonth}.xlsx`);
+  });
+}
 function slip(item, done) {
   const p = item.slip, sec = item.sec, lk = !!sec?.locked, main = item.is_main, adj = sec?.adjustments || [];
   const m = modal(`<h2>${esc(p.name)} · ${monthLabel(lgMonth)} ${slipBadge(p)}</h2><p class="muted" style="margin-top:-6px">${esc(item.position || '')}</p>${payslipHtml(p)}
     ${main ? (p.bank_acc ? `<div class="bank-box"><div><div class="muted">Tài khoản nhận lương</div><b>${esc(p.bank_name)} · <span id="acc">${esc(p.bank_acc)}</span></b><div class="muted">${esc(p.bank_holder)}</div></div><div class="row-btn"><button class="sm" id="cpAcc">${ic('save')} Copy STK</button>${p.due > 0 ? '<button class="sm" id="cpDue">Copy số tiền</button>' : ''}</div></div>` : '<p class="muted">Nhân viên này chưa có số tài khoản. Nhập ở mục Nhân viên.</p>')
       : '<p class="muted">Đây là phần lương tại chi nhánh này. Quản lý chi nhánh chính của nhân viên sẽ gửi phiếu và trả lương.</p>'}
     ${main ? `<div class="row-btn" style="margin:14px 0"><button id="png">${ic('upload')} Xuất PNG</button><button id="pdf">${ic('upload')} Xuất PDF</button>${lk && p.locked ? `<button id="sendOne" class="primary">${ic('send')} ${p.sent_at ? 'Xác nhận lại' : 'Xác nhận phiếu'}</button>` : ''}</div>` : ''}
+    <p style="margin:14px 0 0"><button id="lich">${gi('calendar')} Xem lịch tháng: giờ công, tiền, trạng thái</button></p>
     <h2 style="margin-top:18px">Thưởng, phụ cấp, khoản trừ (chi nhánh này)</h2>
     ${adj.length ? `<ul class="list">${adj.map(a => `<li><div><b>${esc(a.note || a.kind)}</b><div class="muted">${a.kind === 'tru' ? 'Khoản trừ' : a.kind === 'phucap' ? 'Phụ cấp' : 'Thưởng'}</div></div><b class="${a.kind === 'tru' ? 'minus' : 'plus'}">${vnd(a.amount)}</b>${lk ? '' : `<button class="sm danger" data-da="${a.id}">Xóa</button>`}</li>`).join('')}</ul>` : ''}
     ${lk ? '<p class="muted">Tháng đã chốt nên không thêm bớt được. Muốn sửa, mở chốt ở Bảng lương.</p>' : `<form id="fa" class="row"><select id="k"><option value="thuong">Thưởng</option><option value="phucap">Phụ cấp</option><option value="tru">Khoản trừ</option></select><input id="amt" inputmode="numeric" placeholder="Số tiền" required><input id="note" placeholder="Ghi chú"><button class="primary">Thêm</button></form>`}
@@ -233,6 +259,7 @@ function slip(item, done) {
     <div class="row"><button id="qr" class="accent">${ic('qr')} Trả lương bằng VietQR</button><button id="paid">${ic('check')} Đánh dấu đã trả</button></div>` : ''}
     <p style="margin-bottom:0"><button data-close style="width:100%">Đóng</button></p>`, 'dlg-lg');
   const refresh = () => { m.close(); done(); };
+  $('#lich', m).onclick = safe(() => lichThang(p.user_id, p.name));
   $('#cpAcc', m)?.addEventListener('click', () => copyText(p.bank_acc, 'số tài khoản')); $('#cpDue', m)?.addEventListener('click', () => copyText(String(p.due), 'số tiền'));
   $('#png', m)?.addEventListener('click', safe(async () => { const { exportSlip } = await import('/payslip-export.js'); return exportSlip(p, 'Kẻng BBQ', 'png'); }));
   $('#pdf', m)?.addEventListener('click', safe(async () => { const { exportSlip } = await import('/payslip-export.js'); return exportSlip(p, 'Kẻng BBQ', 'pdf'); }));
