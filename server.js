@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { renderSVG } from 'uqr';
 import { nvSummary } from './summary.js';
+import { dayRows } from './src/cloud/luong-ngay.js';
 import { verifySso, ssoFail } from './sso.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -717,6 +718,11 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
     return { locked: isLocked(bid, mo), list, confirm: { total: mains.length, sent, deadline: deadlineDate(mo), release: releaseDate(mo), overdue: sent < mains.length && td > deadlineDate(mo) } };
   });
   R('GET', '/api/luong/me', ({ user, query }) => slip(user, month(query.month)));
+  R('GET', '/api/luong/days', ({ user, query }) => {
+    const mo = month(query.month), cks = q(`select c.date, c.branch_id, c.in_at, c.out_at, c.late_min, c.forgot, sh.name shift_name, sh.pay shift_pay, m.pay_type, m.rate from checkins c left join shifts sh on sh.id = c.shift_id left join members m on m.user_id = c.user_id and m.branch_id = c.branch_id where c.user_id = ? and c.date between ? and ? and c.out_at is not null order by c.date, c.in_at`, user.id, mo + '-01', mo + '-31'), p = slip(user, mo);
+    const cf = {}; for (const b of new Set(cks.map(c => c.branch_id))) { const s = S(b); cf[b] = { std: Number(s.std_days) || 26, fine: Number(s.late_fine) || 0, name: branchName(b) }; }
+    return { month: mo, rows: dayRows(cks, b => cf[b]), sections: p.sections.map(s => ({ branch_name: s.branch_name, base: s.base, late_fine: s.late_fine, plus: s.plus, minus: s.minus, subtotal: s.subtotal })), total: p.total, advance: p.advance, paid: p.paid, due: p.due, locked: p.locked };
+  });
   R('POST', '/api/luong/adjust', c => {
     need(c.user, 'luong'); const bid = B(c), mo = month(c.body.month), uid = int(c.body.user_id, 'nhân viên', { min: 1 }); needMember(uid, bid); assertOpen(bid, mo);
     return { id: Number(run('insert into adjustments (user_id, branch_id, month, kind, amount, note) values (?,?,?,?,?,?)', uid, bid, mo, oneOf(c.body.kind, ['thuong', 'phucap', 'tru'], 'loại'), int(c.body.amount, 'số tiền', { min: 1 }), str(c.body.note, 'ghi chú', { max: 100, req: false })).lastInsertRowid) };

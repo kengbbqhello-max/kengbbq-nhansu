@@ -26,6 +26,7 @@ bootApp({
   bullets: [['clock', 'Chấm công một chạm trên điện thoại'], ['calendar', 'Đăng ký ca rảnh mỗi tuần'], ['cash', 'Xem lương hiện tại và phiếu lương']],
   items: [
     { id: 'trang-chu', label: 'Trang chủ', icon: 'home' },
+    { id: 'luong-ngay', label: 'Lương theo ngày', short: 'Lương', icon: 'cash' },
     { id: 'dang-ky-ca', label: 'Đăng Ký Ca', short: 'Đăng ký', icon: 'calendar' },
     { id: 'lich-ca', label: 'Lịch ca', icon: 'clipboard' },
     { id: 'xin-duyet', label: 'Xin xét duyệt', short: 'Xin duyệt', icon: 'send' },
@@ -36,7 +37,7 @@ bootApp({
     { id: 'gop-y', label: 'Gửi góp ý cho Tổng', short: 'Góp ý', icon: 'hand' },
   ],
   pages: {
-    'trang-chu': load('trangChu'), 'dang-ky-ca': load('dangKyCa'), 'lich-ca': load('lichCa'),
+    'trang-chu': load('trangChu'), 'luong-ngay': load('luongNgay'), 'dang-ky-ca': load('dangKyCa'), 'lich-ca': load('lichCa'),
     'xin-duyet': load('xinDuyet'), 'danh-gia': load('danhGia'),
     'feedback-khach': async el => (await (fbP ??= import('/feedback.js'))).feedbackKhach(el),
     'danh-gia-nhan-su': async el => (await (dgP ??= import('/danhgia.js'))).danhGia(el),

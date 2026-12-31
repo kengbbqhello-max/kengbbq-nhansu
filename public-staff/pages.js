@@ -72,6 +72,7 @@ function paintHome(el, mo, [t, pay, slips], stale) {
     <div class="grid3"><div class="tile accent"><div class="muted">Lương hiện tại</div><div class="big">${vnd(pay.total)}</div><div class="muted">tháng ${monthName(mo)}</div></div>
       <div class="tile"><div class="muted">Đã ứng</div><div class="big">${vnd(pay.advance)}</div><div class="muted">${pay.days} ngày công · ${num(pay.hours)} giờ</div></div>
       <div class="tile"><div class="muted">Còn nhận</div><div class="big">${vnd(pay.due)}</div><div class="muted">tạm tính</div></div></div>
+    <p style="margin:0 0 12px"><a class="btn" href="#/luong-ngay">${gi('cash')} Xem lương từng ngày</a></p>
     <div class="card"><h2>${gi('calendar')} Ca hôm nay</h2>${shiftRows.length ? `<ul class="list">${shiftRows.join('')}</ul>` : '<p class="muted">Hôm nay bạn chưa có ca. Xem <a href="#/lich-ca">Lịch ca</a>, hoặc <a href="#/xin-duyet">xin duyệt chấm công bù</a> nếu bạn đã đi làm.</p>'}</div>
     <div class="card"><h2>${gi('receipt')} Phiếu lương</h2>${slips.length ? `<ul class="list">${slips.map(s => `<li class="click" data-slip="${s.month}"><span>${gi('receipt')}</span><div><b>Tháng ${monthName(s.month)}</b><div class="muted">Tổng ${vnd(s.total)} · còn nhận ${vnd(s.due)}</div></div>${ic('arrow')}</li>`).join('')}</ul>` : '<p class="muted">Quản lý sẽ gửi phiếu lương cho bạn sau khi chốt tháng.</p>'}</div>`;
   clearInterval(tick); tick = setInterval(() => { const c = $('#clock'); if (!c) return clearInterval(tick); c.textContent = clock(); const l = $('#live'); if (l) l.textContent = vnd(liveNow()); }, 1000);
@@ -106,6 +107,31 @@ function paintHome(el, mo, [t, pay, slips], stale) {
 }
 
 // ---------- đánh giá của tôi (bảng đánh giá nhân sự của quán): trang riêng, chỉ thấy điểm của chính mình ----------
+// Lương tạm tính từng ngày của tháng (số cuối cùng theo phiếu lương quản lý gửi).
+let lnMonth = '';
+export async function luongNgay(el) {
+  const mo = lnMonth || monthOf(today()), d = await api('/api/luong/days?month=' + mo);
+  const prev = monthOf(addDays(mo + '-01', -1)), next = monthOf(addDays(mo + '-28', 6));
+  const byDay = new Map(); for (const r of d.rows) (byDay.get(r.date) || byDay.set(r.date, []).get(r.date)).push(r);
+  const multi = new Set(d.rows.map(r => r.branch_id)).size > 1, tot = k => d.sections.reduce((x, s) => x + (s[k] || 0), 0);
+  const days = [...byDay].reverse().map(([date, rs]) => { const sum = rs.reduce((x, r) => x - r.fine + r.amount, 0);
+    return `<li><div style="flex:1"><b>${dow(date)} ${dmy(date)}</b> <span class="muted">${rs.length > 1 ? rs.length + ' ca' : ''}</span>${rs.map(r => `<div class="muted">${esc(r.shift_name || 'Ca')}${multi ? ' · ' + esc(shortBr(r.branch_name)) : ''} · ${hhmm(r.in_at)}–${hhmm(r.out_at)} (${num(r.hours)} giờ)${r.late_min ? ` · <span class="bad">trễ ${r.late_min} phút, phạt ${vnd(r.fine)}</span>` : ''}${r.forgot ? ' · quên chấm ra' : ''} · ${vnd(r.amount)}</div>`).join('')}</div><b>${vnd(sum)}</b></li>`; });
+  el.innerHTML = `<div class="card"><h2>${gi('cash')} Lương theo ngày</h2>
+    <div class="row" style="justify-content:space-between;align-items:center"><button class="btn ghost" data-m="${prev}">‹</button><b>Tháng ${monthName(mo)}</b><button class="btn ghost" data-m="${next}" ${next > monthOf(today()) ? 'disabled' : ''}>›</button></div>
+    <p class="muted">Số tạm tính theo giờ chấm công${d.locked ? '' : ', chưa chốt'}. Số cuối cùng theo phiếu lương quản lý gửi từ ngày 4.</p>
+    ${days.length ? `<ul class="list">${days.join('')}</ul>` : '<p class="muted">Tháng này chưa có ngày công nào.</p>'}</div>
+    <div class="card"><h2>Tổng tháng ${monthName(mo)}</h2><table class="slip"><tbody>
+      <tr><td>Tiền công</td><td class="num">${vnd(tot('base'))}</td></tr>
+      <tr><td>Phạt đi trễ</td><td class="num">-${vnd(tot('late_fine'))}</td></tr>
+      <tr><td>Thưởng / phụ cấp</td><td class="num">${vnd(tot('plus'))}</td></tr>
+      <tr><td>Trừ khác</td><td class="num">-${vnd(tot('minus'))}</td></tr>
+      <tr class="sum"><td>Lương tạm tính</td><td class="num">${vnd(d.total)}</td></tr>
+      <tr><td>Đã ứng</td><td class="num">-${vnd(d.advance)}</td></tr>
+      <tr><td>Đã nhận</td><td class="num">-${vnd(d.paid)}</td></tr>
+      <tr class="sum"><td>Còn nhận</td><td class="num">${vnd(d.due)}</td></tr></tbody></table></div>`;
+  $$('[data-m]', el).forEach(b => b.onclick = () => { lnMonth = b.dataset.m; luongNgay(el); });
+}
+
 export async function danhGia(el, days = 30) {
   const ev = await api('/api/my-eval?days=' + days);
   el.innerHTML = `<div class="page-head"><h1>${gi('star')} Đánh giá của tôi</h1></div>

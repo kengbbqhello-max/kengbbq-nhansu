@@ -10,6 +10,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { renderSVG } from 'uqr';
 import { edgeCacheJson } from './pg.js';
 import { nvSummary } from './summary.js';
+import { dayRows } from './luong-ngay.js';
 import { verifySsoWeb, ssoFail } from './sso.js';
 import { signSession, verifySession, persistRevoke, syncRevocations, cookieStr } from './session-cookie.js';
 
@@ -937,6 +938,13 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
     return { locked, list, confirm: { total: mains.length, sent, deadline: deadlineDate(mo), release: releaseDate(mo), overdue: sent < mains.length && td > deadlineDate(mo) } };
   });
   R('GET', '/api/luong/me', async ({ user, query }) => { await autoLock(); return await slip(user, month(query.month)); });
+  // Lương tạm tính từng ngày của chính nhân viên + phần cộng/trừ cuối tháng lấy từ phiếu lương (khớp tổng).
+  R('GET', '/api/luong/days', async ({ user, query }) => {
+    await autoLock(); const mo = month(query.month);
+    const [cks, p] = await Promise.all([q(`select c.date, c.branch_id, c.in_at, c.out_at, c.late_min, c.forgot, sh.name shift_name, sh.pay shift_pay, m.pay_type, m.rate from nv_checkins c left join nv_shifts sh on sh.id = c.shift_id left join nv_members m on m.user_id = c.user_id and m.branch_id = c.branch_id where c.user_id = ? and c.date between ? and ? and c.out_at is not null order by c.date, c.in_at`, user.id, mo + '-01', mo + '-31'), slip(user, mo)]);
+    const cf = {}; for (const b of new Set(cks.map(c => c.branch_id))) { const s = await S(b); cf[b] = { std: Number(s.std_days) || 26, fine: Number(s.late_fine) || 0, name: await branchName(b) }; }
+    return { month: mo, rows: dayRows(cks, b => cf[b]), sections: p.sections.map(s => ({ branch_name: s.branch_name, base: s.base, late_fine: s.late_fine, plus: s.plus, minus: s.minus, subtotal: s.subtotal })), total: p.total, advance: p.advance, paid: p.paid, due: p.due, locked: p.locked };
+  });
   R('POST', '/api/luong/adjust', async c => {
     need(c.user, 'luong'); const bid = await B(c), mo = month(c.body.month), uid = int(c.body.user_id, 'nhân viên', { min: 1 }); await needMember(uid, bid); await assertOpen(bid, mo);
     return { id: Number((await run('insert into nv_adjustments (user_id, branch_id, month, kind, amount, note) values (?,?,?,?,?,?)', uid, bid, mo, oneOf(c.body.kind, ['thuong', 'phucap', 'tru'], 'loại'), int(c.body.amount, 'số tiền', { min: 1 }), str(c.body.note, 'ghi chú', { max: 100, req: false }))).lastInsertRowid) };
@@ -1526,7 +1534,7 @@ export function createApp({ demo = false, staffUrl = '', syncSecret = '', sessio
         }
         const hdr = new Headers(), res = { setHeader: (k, v) => hdr.append(k, v), getHeader: k => hdr.get(k) };
         const isSession = P === '/api/auth/session' && M === 'GET';
-        const forceDb = (M !== 'GET' && M !== 'HEAD') || P === '/api/auth/me' || isSession || P === '/api/auth/password' || P === '/api/luong/me' || P === '/api/payslips' || P.startsWith('/api/payslips/');
+        const forceDb = (M !== 'GET' && M !== 'HEAD') || P === '/api/auth/me' || isSession || P === '/api/auth/password' || P === '/api/luong/me' || P === '/api/luong/days' || P === '/api/payslips' || P.startsWith('/api/payslips/');
         const req = { headers: Object.fromEntries(request.headers) }, user = (route.r.open && !isSession) ? null : await userFrom(req, site, { forceDb, hdr });
         if (!route.r.open && !user) {
           const eh = new Headers({ 'Cache-Control': 'no-store' });
