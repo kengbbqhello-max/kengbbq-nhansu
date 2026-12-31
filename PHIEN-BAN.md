@@ -74,3 +74,5 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - ĐÃ DUYỆT, deploy: Bảng lương (QL Nhân Sự) → bấm nhân viên → "Xem lịch tháng": ô màu theo trạng thái + giờ công + tiền, bấm ngày xem ca, tải Excel; API /api/luong/lich; lichThang() trong src/cloud/luong-ngay.js.
 
 - ĐÃ DUYỆT, deploy: Lịch tháng CHUYỂN sang Bảng công (bấm nhân viên): bấm ngày → Sửa/Thêm chấm công (quyền chấm công) và Thưởng/phạt theo ngày (ghi chú "dd/mm lý do" trong nv_adjustments, không đổi DB); tháng đã chốt thì khóa.
+
+- ĐÃ DUYỆT, deploy: Lương theo ngày (web nhân viên) đổi danh sách thành lịch tháng tô màu trạng thái (dùng chung public-shared/lich.js với Bảng công), sửa thanh đổi tháng trên điện thoại.

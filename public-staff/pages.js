@@ -1,6 +1,7 @@
 // Các màn hình của nhân viên: trang chủ (chấm công + lương), đăng ký ca, lịch ca, xin xét duyệt, đánh giá của tôi.
 import { $, $$, api, post, esc, vnd, num, hhmm, dmy, dmyFull, today, addDays, monday, dow, monthOf, shc, back, REQ, REQ_ICON, statusBadge, payslipHtml, bankLine,
   toast, safe, modal, confirmBox, ic, gi, ctx, evalBody, bindEvalBody } from '/core.js';
+import { LT, KIND, lichLuoi } from '/lich.js';
 
 const makeId = () => {
   if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
@@ -112,14 +113,12 @@ let lnMonth = '';
 export async function luongNgay(el) {
   const mo = lnMonth || monthOf(today()), d = await api('/api/luong/days?month=' + mo);
   const prev = monthOf(addDays(mo + '-01', -1)), next = monthOf(addDays(mo + '-28', 6));
-  const byDay = new Map(); for (const r of d.rows) (byDay.get(r.date) || byDay.set(r.date, []).get(r.date)).push(r);
   const multi = new Set(d.rows.map(r => r.branch_id)).size > 1, tot = k => d.sections.reduce((x, s) => x + (s[k] || 0), 0);
-  const days = [...byDay].reverse().map(([date, rs]) => { const sum = rs.reduce((x, r) => x - r.fine + r.amount, 0);
-    return `<li><div style="flex:1"><b>${dow(date)} ${dmy(date)}</b> <span class="muted">${rs.length > 1 ? rs.length + ' ca' : ''}</span>${rs.map(r => `<div class="muted">${esc(r.shift_name || 'Ca')}${multi ? ' · ' + esc(shortBr(r.branch_name)) : ''} · ${hhmm(r.in_at)}–${hhmm(r.out_at)} (${num(r.hours)} giờ)${r.late_min ? ` · <span class="bad">trễ ${r.late_min} phút, phạt ${vnd(r.fine)}</span>` : ''}${r.forgot ? ' · quên chấm ra' : ''} · ${vnd(r.amount)}</div>`).join('')}</div><b>${vnd(sum)}</b></li>`; });
+  const { html, by, adjOf } = lichLuoi(mo, d.days, d.adjustments, today());
   el.innerHTML = `<div class="card"><h2>${gi('cash')} Lương theo ngày</h2>
-    <div class="row" style="justify-content:space-between;align-items:center"><button class="btn ghost" data-m="${prev}">‹</button><b>Tháng ${monthName(mo)}</b><button class="btn ghost" data-m="${next}" ${next > monthOf(today()) ? 'disabled' : ''}>›</button></div>
+    <div class="week-nav"><button data-m="${prev}" aria-label="Tháng trước">${back}</button><b>Tháng ${monthName(mo)}</b><button data-m="${next}" aria-label="Tháng sau" ${next > monthOf(today()) ? 'disabled' : ''}>${ic('arrow')}</button></div>
     <p class="muted">Số tạm tính theo giờ chấm công${d.locked ? '' : ', chưa chốt'}. Số cuối cùng theo phiếu lương quản lý gửi từ ngày 4.</p>
-    ${days.length ? `<ul class="list">${days.join('')}</ul>` : '<p class="muted">Tháng này chưa có ngày công nào.</p>'}</div>
+    ${html}<div id="lt-info" class="muted" style="min-height:44px">Bấm vào một ngày để xem chi tiết.</div></div>
     <div class="card"><h2>Tổng tháng ${monthName(mo)}</h2><table class="slip"><tbody>
       <tr><td>Tiền công</td><td class="num">${vnd(tot('base'))}</td></tr>
       <tr><td>Phạt đi trễ</td><td class="num">-${vnd(tot('late_fine'))}</td></tr>
@@ -130,6 +129,12 @@ export async function luongNgay(el) {
       <tr><td>Đã nhận</td><td class="num">-${vnd(d.paid)}</td></tr>
       <tr class="sum"><td>Còn nhận</td><td class="num">${vnd(d.due)}</td></tr></tbody></table></div>`;
   $$('[data-m]', el).forEach(b => b.onclick = () => { lnMonth = b.dataset.m; luongNgay(el); });
+  $$('.lt-cell', el).forEach(c => c.onclick = () => {
+    const dt = c.dataset.d, x = by[dt];
+    const ca = (x?.items || []).map(r => `<div>${esc(r.shift_name || 'Ca')}${multi && r.branch_name ? ' · ' + esc(shortBr(r.branch_name)) : ''} · ${hhmm(r.in_at)}–${r.out_at ? hhmm(r.out_at) : 'đang làm'}${r.out_at ? ` (${num(r.hours)} giờ) · ${vnd(r.amount)}` : ''}${r.late_min ? ` · <span class="minus">trễ ${r.late_min} phút${r.fine ? ', phạt ' + vnd(r.fine) : ''}</span>` : ''}</div>`).join('');
+    const khoan = adjOf(dt).map(a => `<div>${KIND[a.kind]}: <b class="${a.kind === 'tru' ? 'minus' : 'plus'}">${a.kind === 'tru' ? '−' : '+'}${vnd(a.amount)}</b> · ${esc(a.note.slice(6))}</div>`).join('');
+    $('#lt-info', el).innerHTML = `<b>${dow(dt)} ${dmy(dt)}</b> · ${x ? LT[x.status][0] : 'không có ca, không chấm công'}${ca}${x && !x.items.length ? `<div>Ca ${esc(x.shifts.join(', '))}, chưa chấm công.</div>` : ''}${khoan}`;
+  });
 }
 
 export async function danhGia(el, days = 30) {

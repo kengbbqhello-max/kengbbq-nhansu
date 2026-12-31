@@ -719,9 +719,10 @@ export function createApp({ dbPath = ':memory:', demo = false, seed, staffUrl = 
   });
   R('GET', '/api/luong/me', ({ user, query }) => slip(user, month(query.month)));
   R('GET', '/api/luong/days', ({ user, query }) => {
-    const mo = month(query.month), cks = q(`select c.date, c.branch_id, c.in_at, c.out_at, c.late_min, c.forgot, sh.name shift_name, sh.pay shift_pay, m.pay_type, m.rate from checkins c left join shifts sh on sh.id = c.shift_id left join members m on m.user_id = c.user_id and m.branch_id = c.branch_id where c.user_id = ? and c.date between ? and ? and c.out_at is not null order by c.date, c.in_at`, user.id, mo + '-01', mo + '-31'), p = slip(user, mo);
+    const mo = month(query.month), cks = q(`select c.date, c.branch_id, c.in_at, c.out_at, c.late_min, c.forgot, c.id, c.shift_id, sh.name shift_name, sh.pay shift_pay, m.pay_type, m.rate from checkins c left join shifts sh on sh.id = c.shift_id left join members m on m.user_id = c.user_id and m.branch_id = c.branch_id where c.user_id = ? and c.date between ? and ? and (c.out_at is not null or c.forgot = 0) order by c.date, c.in_at`, user.id, mo + '-01', mo + '-31'), p = slip(user, mo);
     const cf = {}; for (const b of new Set(cks.map(c => c.branch_id))) { const s = S(b); cf[b] = { std: Number(s.std_days) || 26, fine: Number(s.late_fine) || 0, name: branchName(b) }; }
-    return { month: mo, rows: dayRows(cks, b => cf[b]), sections: p.sections.map(s => ({ branch_name: s.branch_name, base: s.base, late_fine: s.late_fine, plus: s.plus, minus: s.minus, subtotal: s.subtotal })), total: p.total, advance: p.advance, paid: p.paid, due: p.due, locked: p.locked };
+    const roster = q(`select r.date, r.shift_id, sh.name shift_name, sh.start, sh."end" from roster r join shifts sh on sh.id = r.shift_id where r.user_id = ? and r.status = 'duyet' and r.date between ? and ? order by r.date, sh.start`, user.id, mo + '-01', mo + '-31');
+    return { month: mo, rows: dayRows(cks.filter(c => c.out_at), b => cf[b]), days: lichThang(cks, roster, b => cf[b], dateStr(now())).days, adjustments: p.sections.flatMap(s => s.adjustments || []), sections: p.sections.map(s => ({ branch_name: s.branch_name, base: s.base, late_fine: s.late_fine, plus: s.plus, minus: s.minus, subtotal: s.subtotal })), total: p.total, advance: p.advance, paid: p.paid, due: p.due, locked: p.locked };
   });
 // Lịch tháng của một nhân viên tại chi nhánh đang chọn: trạng thái, giờ, tiền từng ngày (quản lý có quyền lương).
   R('GET', '/api/luong/lich', c => {

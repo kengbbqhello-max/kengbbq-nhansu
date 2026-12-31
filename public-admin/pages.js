@@ -2,6 +2,7 @@
 import { $, $$, api, post, esc, vnd, num, hhmm, dmy, dmyFull, today, addDays, monday, dow, monthOf, addMonth, monthLabel, initials, shc, back, REQ, REQ_ICON, PAY, payslipHtml, bankLine, qrImg, copyText,
   toast, safe, modal, confirmBox, download, XLSX_T, ic, gi, ctx, evalBody, bindEvalBody, getPositions, invalidatePositions, invalidatePending, swrGet } from '/core.js';
 import { dayCost, shiftHours } from '/du-kien.js';
+import { LT, KIND, adjNet, adjDay, lichLuoi } from '/lich.js';
 
 const monthNav = m => `<div class="week-nav"><button data-m="-1" aria-label="Tháng trước">${back}</button><b>${monthLabel(m)}</b><button data-m="1" aria-label="Tháng sau">${ic('arrow')}</button></div>`;
 const sheetOf = (name, cols, rows) => ({ name, columns: cols.map(([label, type]) => ({ label, type })), header: cols.map(c => c[0]), rows });
@@ -225,23 +226,13 @@ function paintBangLuong(el, { locked, list, confirm }) {
   $$('tr.click', el).forEach(tr => tr.onclick = () => slip(list.find(p => p.user_id === Number(tr.dataset.u)), () => bangLuong(el)));
 }
 // Lịch tháng của một nhân viên: mỗi ô tô màu theo trạng thái, hiện giờ công và tiền; bấm ngày xem chi tiết, tải Excel.
-const LT = { di: ['Đi làm', 'lt-di'], dang: ['Đang làm', 'lt-dang'], quen: ['Quên chấm ra', 'lt-quen'], chua: ['Chưa chấm', 'lt-chua'], sap: ['Có ca sắp tới', 'lt-sap'] };
-const kfmt = n => n >= 1000 ? (Math.round(n / 100) / 10).toString().replace('.', ',') + 'K' : String(n);
-// Thưởng/phạt của một ngày là khoản cộng trừ trong tháng có ghi chú bắt đầu bằng "dd/mm ".
-const KIND = { thuong: 'Thưởng', phucap: 'Phụ cấp', tru: 'Phạt' };
-const adjDay = a => { const x = /^(\d\d)\/(\d\d) /.exec(a.note || ''); return x && x[2] === ccMonth.slice(5) ? ccMonth + '-' + x[1] : ''; };
-const adjNet = list => list.reduce((s, a) => s + (a.kind === 'tru' ? -a.amount : a.amount), 0);
 // onChange: vẽ lại Bảng công phía sau sau khi sửa; onList: mở danh sách bản ghi (sửa, nhãn nghi chấm hộ…); sel: ngày đang mở.
 async function lichThang(uid, name, onChange, onList, sel = '') {
   const canCong = ctx.user.perms.includes('bangcong');
-  const [d, shifts] = await Promise.all([api(`/api/luong/lich?user_id=${uid}&month=${ccMonth}`), canCong ? api('/api/shifts') : []]), by = Object.fromEntries(d.days.map(x => [x.date, x]));
-  const adjOf = dt => d.adjustments.filter(a => adjDay(a) === dt), dayPay = (x, dt) => (x ? x.amount - x.fine : 0) + adjNet(adjOf(dt));
-  const first = ccMonth + '-01', lead = (new Date(first + 'T00:00:00Z').getUTCDay() + 6) % 7, n = new Date(Date.UTC(+ccMonth.slice(0, 4), +ccMonth.slice(5), 0)).getUTCDate();
-  const cell = i => { const dt = ccMonth + '-' + String(i).padStart(2, '0'), x = by[dt], has = x && (x.hours || x.amount), extra = adjOf(dt).length;
-    return `<button type="button" class="lt-cell ${LT[x?.status]?.[1] || ''} ${dt === today() ? 'lt-today' : ''}" data-d="${dt}"><b>${i}</b><span>${has ? num(x.hours) + 'h' : ''}</span><span>${has || extra ? kfmt(dayPay(x, dt)) + (extra ? '*' : '') : ''}</span>${x?.late_min ? '<i class="lt-dot"></i>' : ''}</button>`; };
+  const [d, shifts] = await Promise.all([api(`/api/luong/lich?user_id=${uid}&month=${ccMonth}`), canCong ? api('/api/shifts') : []]);
+  const { html, by, adjOf } = lichLuoi(ccMonth, d.days, d.adjustments, today());
   const m = modal(`<h2>${esc(name)} · ${monthLabel(ccMonth)}</h2>
-    <div class="lt-grid">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<small class="muted">${x}</small>`).join('')}${'<i></i>'.repeat(lead)}${Array.from({ length: n }, (_, i) => cell(i + 1)).join('')}</div>
-    <div class="lt-legend">${Object.values(LT).map(([t, c]) => `<span><i class="lt-sw ${c}"></i>${t}</span>`).join('')}<span><i class="lt-dot"></i>Đi trễ</span></div>
+    ${html}
     <div id="lt-info" class="muted" style="min-height:44px">Bấm vào một ngày để xem chi tiết.</div>
     <div class="kpis"><div class="tile"><div class="muted">Ngày công</div><div class="big">${d.worked}</div></div><div class="tile"><div class="muted">Tổng giờ</div><div class="big">${num(d.hours)}</div></div>
       <div class="tile accent"><div class="muted">Tiền công (trừ phạt trễ)</div><div class="big">${vnd(d.amount - d.fine)}</div></div>
@@ -269,7 +260,7 @@ async function lichThang(uid, name, onChange, onList, sel = '') {
   $('#ltxl', m).onclick = safe(async () => {
     const { buildXlsx } = await import('/xlsx-lite.js');
     const rows = d.days.flatMap(x => x.items.length ? x.items.map(r => [x.date, dow(x.date), LT[x.status][0], r.shift_name || 'Ngoài ca', hhmm(r.in_at), r.out_at ? hhmm(r.out_at) : '', r.hours, r.amount, r.late_min, r.fine]) : [[x.date, dow(x.date), LT[x.status][0], x.shifts.join(', '), '', '', 0, 0, 0, 0]]);
-    for (const a of d.adjustments) rows.push([adjDay(a) || 'Cả tháng', '', KIND[a.kind], a.note || '', '', '', 0, 0, 0, 0, a.kind === 'tru' ? 0 : a.amount, a.kind === 'tru' ? a.amount : 0]);
+    for (const a of d.adjustments) rows.push([adjDay(a, ccMonth) || 'Cả tháng', '', KIND[a.kind], a.note || '', '', '', 0, 0, 0, 0, a.kind === 'tru' ? 0 : a.amount, a.kind === 'tru' ? a.amount : 0]);
     rows.push(['Tổng', '', '', '', '', '', d.hours, d.amount, '', d.fine, d.adjustments.filter(a => a.kind !== 'tru').reduce((s, a) => s + a.amount, 0), d.adjustments.filter(a => a.kind === 'tru').reduce((s, a) => s + a.amount, 0)]);
     download(new Blob([buildXlsx([sheetOf('Lich_thang', [['Ngày', 'text'], ['Thứ', 'text'], ['Trạng thái', 'text'], ['Ca', 'text'], ['Giờ vào', 'text'], ['Giờ ra', 'text'], ['Giờ làm', 'qty'], ['Tiền công', 'money'], ['Phút trễ', 'int'], ['Phạt trễ', 'money'], ['Thưởng, phụ cấp', 'money'], ['Phạt, trừ', 'money']], rows.map(r => [...r, ...Array(12 - r.length).fill(0)]))])], { type: XLSX_T }), `keng-nv_lich-${name.replace(/\s+/g, '-')}_${ccMonth}.xlsx`);
   });
