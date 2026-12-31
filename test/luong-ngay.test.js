@@ -39,7 +39,7 @@ test('lichThang: trạng thái từng ngày', () => {
   const td = '2026-12-10', c = (date, o = {}) => ({ date, branch_id: 1, in_at: date + 'T01:00:00Z', out_at: date + 'T05:00:00Z', late_min: 0, pay_type: 'gio', rate: 30000, ...o });
   const r = lichThang([c('2026-12-01'), c('2026-12-02', { forgot: 1 }), c('2026-12-10', { out_at: null }), c('2026-12-03', { out_at: null })], [{ date: '2026-12-04', shift_name: 'Sáng' }, { date: '2026-12-12', shift_name: 'Tối' }], cfg, td);
   const st = Object.fromEntries(r.days.map(x => [x.date, x.status]));
-  assert.deepEqual(st, { '2026-12-01': 'di', '2026-12-02': 'quen', '2026-12-04': 'chua', '2026-12-10': 'dang', '2026-12-12': 'sap' });
+  assert.deepEqual(st, { '2026-12-01': 'di', '2026-12-02': 'quen', '2026-12-03': 'quen', '2026-12-04': 'chua', '2026-12-10': 'dang', '2026-12-12': 'sap' });
   assert.equal(r.worked, 2); assert.equal(r.hours, 8); assert.equal(r.amount, 240000);
 });
 

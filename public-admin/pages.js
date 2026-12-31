@@ -145,7 +145,7 @@ export async function bangCong(el) {
     <div class="card"><div class="table-wrap"><table><thead><tr><th>Nhân viên</th><th>Chức vụ</th><th class="num">Ngày công</th><th class="num">Giờ làm</th><th class="num">Đi trễ</th><th class="num">Về sớm</th><th class="num">Quên ra ca</th><th class="num">Nghi chấm hộ</th></tr></thead>
     <tbody>${rows.map(r => `<tr class="click" data-u="${r.u.id}"><td><b>${esc(r.u.name)}</b></td><td>${esc(r.u.position || '')}</td><td class="num">${r.days}</td><td class="num">${num(r.hours)}</td><td class="num">${r.late ? `<span class="minus">${r.late} (${r.lateMin}p)</span>` : 0}</td>
       <td class="num">${r.early || 0}</td><td class="num">${r.forgot ? `<span class="minus">${r.forgot}</span>` : 0}</td><td class="num">${r.suspect ? `<span class="minus">${r.suspect}</span>` : 0}</td></tr>`).join('')}</tbody></table></div>
-    <p class="muted">Bấm vào một nhân viên để xem chi tiết từng ngày, sửa giờ hoặc thêm bản ghi.</p></div>`;
+    <p class="muted">Bấm vào một nhân viên để xem lịch tháng (giờ công, tiền, trạng thái), sửa giờ, thêm chấm công và thưởng, phạt theo ngày.</p></div>`;
   $$('[data-m]', el).forEach(b => b.onclick = () => { ccMonth = addMonth(ccMonth, Number(b.dataset.m)); bangCong(el); });
   $('#xl', el).onclick = safe(async () => {
     const { buildXlsx } = await import('/xlsx-lite.js');
@@ -155,7 +155,8 @@ export async function bangCong(el) {
         data.checkins.map(c => [data.users.find(u => u.id === c.user_id)?.name || '', c.date, c.shift_name || 'Ngoài ca', hhmm(c.in_at), c.out_at ? hhmm(c.out_at) : c.forgot ? 'Quên ra ca' : 'Đang làm', c.late_min, c.early_min, c.note || ''])),
     ])], { type: XLSX_T }), `keng-nv_bang-cong_${ccMonth}.xlsx`);
   });
-  $$('tr.click', el).forEach(tr => tr.onclick = () => ccDetail(Number(tr.dataset.u), rows, shifts, () => bangCong(el), data.locked));
+  el.ccList = uid => ccDetail(uid, rows, shifts, () => bangCong(el), data.locked); // gán lại mỗi lần vẽ để danh sách luôn là số mới
+  $$('tr.click', el).forEach(tr => tr.onclick = safe(() => { const uid = Number(tr.dataset.u); return lichThang(uid, rows.find(r => r.u.id === uid).u.name, () => bangCong(el), id => el.ccList(id)); }));
 }
 function ccDetail(uid, rows, shifts, done, locked) {
   const r = rows.find(x => x.u.id === uid);
@@ -180,16 +181,20 @@ function ccDetail(uid, rows, shifts, done, locked) {
       <td>${outLabel(c)}</td>
       <td>${tags(c)}</td><td class="num">${locked ? '' : `<button class="sm" data-e="${c.id}">Sửa</button>`}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Chưa có bản ghi.</td></tr>'}</tbody></table></div>
     <p style="margin-bottom:0"><button data-close style="width:100%">Đóng</button></p>`, 'dlg-lg');
-  const form = c => { const d = modal(`<h2>${c ? 'Sửa bản ghi' : 'Thêm bản ghi'} · ${esc(r.u.name)}</h2><form id="f">
-      <div class="row"><p><label>Ngày</label><input id="d" type="date" value="${c?.date || today()}" required></p><p><label>Ca</label><select id="sh"><option value="">Ngoài ca</option>${shifts.map(s => `<option value="${s.id}" ${c?.shift_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></p></div>
-      <div class="row"><p><label>Giờ vào</label><input id="ti" type="time" value="${c ? hhmm(c.in_at) : ''}" required></p><p><label>Giờ ra (trống nếu chưa ra)</label><input id="to" type="time" value="${c?.out_at ? hhmm(c.out_at) : ''}"></p></div>
+  const form = c => ccForm({ uid, name: r.u.name, c, shifts, after: () => { m.close(); done(); } });
+  $('#add', m)?.addEventListener('click', () => form(null));
+  $$('[data-e]', m).forEach(b => b.onclick = () => form(r.list.find(c => c.id === Number(b.dataset.e))));
+}
+// Khung sửa / thêm một bản ghi chấm công. c = bản ghi cũ (null: thêm mới, lấy sẵn date, shiftId, timeIn, timeOut).
+function ccForm({ uid, name, c, shifts, after, date = today(), shiftId = null, timeIn = '', timeOut = '' }) {
+  const d = modal(`<h2>${c ? 'Sửa bản ghi' : 'Thêm bản ghi'} · ${esc(name)}</h2><form id="f">
+      <div class="row"><p><label>Ngày</label><input id="d" type="date" value="${c?.date || date}" required></p><p><label>Ca</label><select id="sh"><option value="">Ngoài ca</option>${shifts.map(s => `<option value="${s.id}" ${(c ? c.shift_id : shiftId) === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></p></div>
+      <div class="row"><p><label>Giờ vào</label><input id="ti" type="time" value="${c ? hhmm(c.in_at) : timeIn}" required></p><p><label>Giờ ra (trống nếu chưa ra)</label><input id="to" type="time" value="${c?.out_at ? hhmm(c.out_at) : timeOut}"></p></div>
       <p><label>Ghi chú</label><input id="note" value="${esc(c?.note || '')}"></p>
       <div class="row">${c ? '<button type="button" class="danger" id="del">Xóa</button>' : ''}<button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
     $('#f', d).onsubmit = safe(async e => { e.preventDefault(); const body = { user_id: uid, date: $('#d', d).value, shift_id: $('#sh', d).value || null, time_in: $('#ti', d).value, time_out: $('#to', d).value, note: $('#note', d).value };
-      await post(c ? `/api/checkins/${c.id}` : '/api/checkins', body); d.close(); m.close(); toast('Đã lưu'); done(); });
-    $('#del', d)?.addEventListener('click', safe(async () => { if (!await confirmBox('Xóa bản ghi này?')) return; await post(`/api/checkins/${c.id}/delete`); d.close(); m.close(); done(); })); };
-  $('#add', m)?.addEventListener('click', () => form(null));
-  $$('[data-e]', m).forEach(b => b.onclick = () => form(r.list.find(c => c.id === Number(b.dataset.e))));
+      await post(c ? `/api/checkins/${c.id}` : '/api/checkins', body); d.close(); toast('Đã lưu'); after(); });
+  $('#del', d)?.addEventListener('click', safe(async () => { if (!await confirmBox('Xóa bản ghi này?')) return; await post(`/api/checkins/${c.id}/delete`); d.close(); after(); }));
 }
 
 // ---------- bảng lương: chốt cuối tháng, gửi phiếu, xuất PDF/PNG (mỗi chi nhánh một phần của phiếu) ----------
@@ -222,26 +227,51 @@ function paintBangLuong(el, { locked, list, confirm }) {
 // Lịch tháng của một nhân viên: mỗi ô tô màu theo trạng thái, hiện giờ công và tiền; bấm ngày xem chi tiết, tải Excel.
 const LT = { di: ['Đi làm', 'lt-di'], dang: ['Đang làm', 'lt-dang'], quen: ['Quên chấm ra', 'lt-quen'], chua: ['Chưa chấm', 'lt-chua'], sap: ['Có ca sắp tới', 'lt-sap'] };
 const kfmt = n => n >= 1000 ? (Math.round(n / 100) / 10).toString().replace('.', ',') + 'K' : String(n);
-async function lichThang(uid, name) {
-  const d = await api(`/api/luong/lich?user_id=${uid}&month=${lgMonth}`), by = Object.fromEntries(d.days.map(x => [x.date, x]));
-  const first = lgMonth + '-01', lead = (new Date(first + 'T00:00:00Z').getUTCDay() + 6) % 7, n = new Date(Date.UTC(+lgMonth.slice(0, 4), +lgMonth.slice(5), 0)).getUTCDate();
-  const cell = i => { const dt = lgMonth + '-' + String(i).padStart(2, '0'), x = by[dt], has = x && (x.hours || x.amount);
-    return `<button type="button" class="lt-cell ${LT[x?.status]?.[1] || ''} ${dt === today() ? 'lt-today' : ''}" data-d="${dt}"><b>${i}</b><span>${has ? num(x.hours) + 'h' : ''}</span><span>${has ? kfmt(x.amount - x.fine) : ''}</span>${x?.late_min ? '<i class="lt-dot"></i>' : ''}</button>`; };
-  const m = modal(`<h2>${esc(name)} · ${monthLabel(lgMonth)}</h2>
+// Thưởng/phạt của một ngày là khoản cộng trừ trong tháng có ghi chú bắt đầu bằng "dd/mm ".
+const KIND = { thuong: 'Thưởng', phucap: 'Phụ cấp', tru: 'Phạt' };
+const adjDay = a => { const x = /^(\d\d)\/(\d\d) /.exec(a.note || ''); return x && x[2] === ccMonth.slice(5) ? ccMonth + '-' + x[1] : ''; };
+const adjNet = list => list.reduce((s, a) => s + (a.kind === 'tru' ? -a.amount : a.amount), 0);
+// onChange: vẽ lại Bảng công phía sau sau khi sửa; onList: mở danh sách bản ghi (sửa, nhãn nghi chấm hộ…); sel: ngày đang mở.
+async function lichThang(uid, name, onChange, onList, sel = '') {
+  const canCong = ctx.user.perms.includes('bangcong');
+  const [d, shifts] = await Promise.all([api(`/api/luong/lich?user_id=${uid}&month=${ccMonth}`), canCong ? api('/api/shifts') : []]), by = Object.fromEntries(d.days.map(x => [x.date, x]));
+  const adjOf = dt => d.adjustments.filter(a => adjDay(a) === dt), dayPay = (x, dt) => (x ? x.amount - x.fine : 0) + adjNet(adjOf(dt));
+  const first = ccMonth + '-01', lead = (new Date(first + 'T00:00:00Z').getUTCDay() + 6) % 7, n = new Date(Date.UTC(+ccMonth.slice(0, 4), +ccMonth.slice(5), 0)).getUTCDate();
+  const cell = i => { const dt = ccMonth + '-' + String(i).padStart(2, '0'), x = by[dt], has = x && (x.hours || x.amount), extra = adjOf(dt).length;
+    return `<button type="button" class="lt-cell ${LT[x?.status]?.[1] || ''} ${dt === today() ? 'lt-today' : ''}" data-d="${dt}"><b>${i}</b><span>${has ? num(x.hours) + 'h' : ''}</span><span>${has || extra ? kfmt(dayPay(x, dt)) + (extra ? '*' : '') : ''}</span>${x?.late_min ? '<i class="lt-dot"></i>' : ''}</button>`; };
+  const m = modal(`<h2>${esc(name)} · ${monthLabel(ccMonth)}</h2>
     <div class="lt-grid">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<small class="muted">${x}</small>`).join('')}${'<i></i>'.repeat(lead)}${Array.from({ length: n }, (_, i) => cell(i + 1)).join('')}</div>
     <div class="lt-legend">${Object.values(LT).map(([t, c]) => `<span><i class="lt-sw ${c}"></i>${t}</span>`).join('')}<span><i class="lt-dot"></i>Đi trễ</span></div>
     <div id="lt-info" class="muted" style="min-height:44px">Bấm vào một ngày để xem chi tiết.</div>
     <div class="kpis"><div class="tile"><div class="muted">Ngày công</div><div class="big">${d.worked}</div></div><div class="tile"><div class="muted">Tổng giờ</div><div class="big">${num(d.hours)}</div></div>
-      <div class="tile accent"><div class="muted">Tiền công (trừ phạt trễ)</div><div class="big">${vnd(d.amount - d.fine)}</div></div></div>
-    <p class="muted" style="margin-top:0">Tiền theo ngày chưa gồm thưởng, phụ cấp, khoản trừ khác của cả tháng (xem trong phiếu lương).${d.pay_type === 'thang' ? ' Lương tháng chia đều theo số ngày chuẩn.' : ''}</p>
-    <div class="row"><button id="ltxl">${ic('upload')} Tải Excel</button><button data-close>Đóng</button></div>`, 'dlg-lg');
-  $$('.lt-cell', m).forEach(b => b.onclick = () => { const x = by[b.dataset.d]; $('#lt-info', m).innerHTML = !x ? `<b>${dow(b.dataset.d)} ${dmy(b.dataset.d)}</b>: không có ca, không chấm công.` :
-    `<b>${dow(x.date)} ${dmy(x.date)}</b> · ${LT[x.status][0]}${x.items.map(r => `<div>${esc(r.shift_name || 'Ngoài ca')} · ${hhmm(r.in_at)}–${r.out_at ? hhmm(r.out_at) : 'đang làm'}${r.out_at ? ` (${num(r.hours)} giờ) · ${vnd(r.amount)}` : ''}${r.late_min ? ` · <span class="minus">trễ ${r.late_min} phút${r.fine ? ', phạt ' + vnd(r.fine) : ''}</span>` : ''}</div>`).join('')}${!x.items.length ? `<div>Có ca ${esc(x.shifts.join(', '))}, chưa chấm công.</div>` : ''}`; });
+      <div class="tile accent"><div class="muted">Tiền công (trừ phạt trễ)</div><div class="big">${vnd(d.amount - d.fine)}</div></div>
+      <div class="tile"><div class="muted">Thưởng, phạt cả tháng</div><div class="big">${vnd(adjNet(d.adjustments))}</div></div></div>
+    <p class="muted" style="margin-top:0">Dấu * là ngày có thưởng hoặc phạt, đã cộng vào tiền của ô. ${d.locked ? 'Tháng đã chốt lương nên không sửa được.' : ''}${d.pay_type === 'thang' ? ' Lương tháng chia đều theo số ngày chuẩn.' : ''}</p>
+    <div class="row"><button id="ltds">${ic('clipboard')} Danh sách bản ghi</button><button id="ltxl">${ic('upload')} Tải Excel</button><button data-close>Đóng</button></div>`, 'dlg-lg');
+  const reopen = dt => { m.close(); onChange(); safe(() => lichThang(uid, name, onChange, onList, dt))(); };
+  const show = dt => { const x = by[dt], edit = !d.locked, box = $('#lt-info', m);
+    box.innerHTML = `<b>${dow(dt)} ${dmy(dt)}</b> · ${x ? LT[x.status][0] : 'không có ca, không chấm công'}${(x?.items || []).map(r => `<div>${esc(r.shift_name || 'Ngoài ca')} · ${hhmm(r.in_at)}–${r.out_at ? hhmm(r.out_at) : 'đang làm'}${r.out_at ? ` (${num(r.hours)} giờ) · ${vnd(r.amount)}` : ''}${r.late_min ? ` · <span class="minus">trễ ${r.late_min} phút${r.fine ? ', phạt ' + vnd(r.fine) : ''}</span>` : ''}${edit && canCong ? ` <button type="button" class="sm" data-ci="${r.id}">Sửa</button>` : ''}</div>`).join('')}${x && !x.items.length ? `<div>Có ca ${esc(x.shifts.join(', '))}, chưa chấm công.</div>` : ''}
+      ${adjOf(dt).map(a => `<div>${KIND[a.kind]}: <b class="${a.kind === 'tru' ? 'minus' : 'plus'}">${a.kind === 'tru' ? '−' : '+'}${vnd(a.amount)}</b> · ${esc(a.note.slice(6))}${edit ? ` <button type="button" class="sm danger" data-xa="${a.id}">Xóa</button>` : ''}</div>`).join('')}
+      ${edit ? `<div class="row-btn" style="margin:8px 0">${canCong && dt <= today() ? `<button type="button" class="sm" id="lt-add">${ic('plus')} Thêm chấm công</button>` : ''}<button type="button" class="sm primary" id="lt-adj">${ic('plus')} Thưởng / phạt</button></div>` : ''}`;
+    $$('[data-ci]', box).forEach(b => b.onclick = () => ccForm({ uid, name, c: { ...x.items.find(r => r.id === Number(b.dataset.ci)), date: dt }, shifts, after: () => reopen(dt) }));
+    $$('[data-xa]', box).forEach(b => b.onclick = safe(async () => { if (!await confirmBox('Xóa khoản này?')) return; await post(`/api/luong/adjust/${b.dataset.xa}/delete`); reopen(dt); }));
+    $('#lt-add', box)?.addEventListener('click', () => { const s = x?.items.length ? null : x?.plan[0]; ccForm({ uid, name, shifts, date: dt, shiftId: s?.shift_id ?? null, timeIn: s?.start || '', timeOut: s?.end || '', after: () => reopen(dt) }); });
+    $('#lt-adj', box)?.addEventListener('click', () => {
+      const f = modal(`<h2>Thưởng / phạt ngày ${dmy(dt)}</h2><form id="fd"><p><label>Loại</label><select id="k"><option value="thuong">Thưởng</option><option value="phucap">Phụ cấp</option><option value="tru">Phạt / trừ</option></select></p>
+        <p><label>Số tiền</label><input id="amt" type="number" min="1" inputmode="numeric" required></p><p><label>Lý do</label><input id="why" maxlength="90" required></p>
+        <div class="row"><button type="button" data-close>Hủy</button><button class="primary">Lưu</button></div></form>`, 'dlg-sm');
+      $('#fd', f).onsubmit = safe(async e => { e.preventDefault(); await post('/api/luong/adjust', { user_id: uid, month: ccMonth, kind: $('#k', f).value, amount: $('#amt', f).value, note: `${dt.slice(8)}/${dt.slice(5, 7)} ${$('#why', f).value.trim()}` }); f.close(); toast('Đã lưu'); reopen(dt); });
+    });
+  };
+  $$('.lt-cell', m).forEach(b => b.onclick = () => show(b.dataset.d));
+  if (sel) show(sel);
+  $('#ltds', m).onclick = () => { m.close(); onList(uid); };
   $('#ltxl', m).onclick = safe(async () => {
     const { buildXlsx } = await import('/xlsx-lite.js');
     const rows = d.days.flatMap(x => x.items.length ? x.items.map(r => [x.date, dow(x.date), LT[x.status][0], r.shift_name || 'Ngoài ca', hhmm(r.in_at), r.out_at ? hhmm(r.out_at) : '', r.hours, r.amount, r.late_min, r.fine]) : [[x.date, dow(x.date), LT[x.status][0], x.shifts.join(', '), '', '', 0, 0, 0, 0]]);
-    rows.push(['Tổng', '', '', '', '', '', d.hours, d.amount, '', d.fine]);
-    download(new Blob([buildXlsx([sheetOf('Lich_thang', [['Ngày', 'text'], ['Thứ', 'text'], ['Trạng thái', 'text'], ['Ca', 'text'], ['Giờ vào', 'text'], ['Giờ ra', 'text'], ['Giờ làm', 'qty'], ['Tiền công', 'money'], ['Phút trễ', 'int'], ['Phạt trễ', 'money']], rows)])], { type: XLSX_T }), `keng-nv_lich-${name.replace(/\s+/g, '-')}_${lgMonth}.xlsx`);
+    for (const a of d.adjustments) rows.push([adjDay(a) || 'Cả tháng', '', KIND[a.kind], a.note || '', '', '', 0, 0, 0, 0, a.kind === 'tru' ? 0 : a.amount, a.kind === 'tru' ? a.amount : 0]);
+    rows.push(['Tổng', '', '', '', '', '', d.hours, d.amount, '', d.fine, d.adjustments.filter(a => a.kind !== 'tru').reduce((s, a) => s + a.amount, 0), d.adjustments.filter(a => a.kind === 'tru').reduce((s, a) => s + a.amount, 0)]);
+    download(new Blob([buildXlsx([sheetOf('Lich_thang', [['Ngày', 'text'], ['Thứ', 'text'], ['Trạng thái', 'text'], ['Ca', 'text'], ['Giờ vào', 'text'], ['Giờ ra', 'text'], ['Giờ làm', 'qty'], ['Tiền công', 'money'], ['Phút trễ', 'int'], ['Phạt trễ', 'money'], ['Thưởng, phụ cấp', 'money'], ['Phạt, trừ', 'money']], rows.map(r => [...r, ...Array(12 - r.length).fill(0)]))])], { type: XLSX_T }), `keng-nv_lich-${name.replace(/\s+/g, '-')}_${ccMonth}.xlsx`);
   });
 }
 function slip(item, done) {
@@ -250,7 +280,6 @@ function slip(item, done) {
     ${main ? (p.bank_acc ? `<div class="bank-box"><div><div class="muted">Tài khoản nhận lương</div><b>${esc(p.bank_name)} · <span id="acc">${esc(p.bank_acc)}</span></b><div class="muted">${esc(p.bank_holder)}</div></div><div class="row-btn"><button class="sm" id="cpAcc">${ic('save')} Copy STK</button>${p.due > 0 ? '<button class="sm" id="cpDue">Copy số tiền</button>' : ''}</div></div>` : '<p class="muted">Nhân viên này chưa có số tài khoản. Nhập ở mục Nhân viên.</p>')
       : '<p class="muted">Đây là phần lương tại chi nhánh này. Quản lý chi nhánh chính của nhân viên sẽ gửi phiếu và trả lương.</p>'}
     ${main ? `<div class="row-btn" style="margin:14px 0"><button id="png">${ic('upload')} Xuất PNG</button><button id="pdf">${ic('upload')} Xuất PDF</button>${lk && p.locked ? `<button id="sendOne" class="primary">${ic('send')} ${p.sent_at ? 'Xác nhận lại' : 'Xác nhận phiếu'}</button>` : ''}</div>` : ''}
-    <p style="margin:14px 0 0"><button id="lich">${gi('calendar')} Xem lịch tháng: giờ công, tiền, trạng thái</button></p>
     <h2 style="margin-top:18px">Thưởng, phụ cấp, khoản trừ (chi nhánh này)</h2>
     ${adj.length ? `<ul class="list">${adj.map(a => `<li><div><b>${esc(a.note || a.kind)}</b><div class="muted">${a.kind === 'tru' ? 'Khoản trừ' : a.kind === 'phucap' ? 'Phụ cấp' : 'Thưởng'}</div></div><b class="${a.kind === 'tru' ? 'minus' : 'plus'}">${vnd(a.amount)}</b>${lk ? '' : `<button class="sm danger" data-da="${a.id}">Xóa</button>`}</li>`).join('')}</ul>` : ''}
     ${lk ? '<p class="muted">Tháng đã chốt nên không thêm bớt được. Muốn sửa, mở chốt ở Bảng lương.</p>' : `<form id="fa" class="row"><select id="k"><option value="thuong">Thưởng</option><option value="phucap">Phụ cấp</option><option value="tru">Khoản trừ</option></select><input id="amt" inputmode="numeric" placeholder="Số tiền" required><input id="note" placeholder="Ghi chú"><button class="primary">Thêm</button></form>`}
@@ -259,7 +288,6 @@ function slip(item, done) {
     <div class="row"><button id="qr" class="accent">${ic('qr')} Trả lương bằng VietQR</button><button id="paid">${ic('check')} Đánh dấu đã trả</button></div>` : ''}
     <p style="margin-bottom:0"><button data-close style="width:100%">Đóng</button></p>`, 'dlg-lg');
   const refresh = () => { m.close(); done(); };
-  $('#lich', m).onclick = safe(() => lichThang(p.user_id, p.name));
   $('#cpAcc', m)?.addEventListener('click', () => copyText(p.bank_acc, 'số tài khoản')); $('#cpDue', m)?.addEventListener('click', () => copyText(String(p.due), 'số tiền'));
   $('#png', m)?.addEventListener('click', safe(async () => { const { exportSlip } = await import('/payslip-export.js'); return exportSlip(p, 'Kẻng BBQ', 'png'); }));
   $('#pdf', m)?.addEventListener('click', safe(async () => { const { exportSlip } = await import('/payslip-export.js'); return exportSlip(p, 'Kẻng BBQ', 'pdf'); }));

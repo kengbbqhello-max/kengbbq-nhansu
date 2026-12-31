@@ -72,3 +72,5 @@ Trang KẺNG BBQ TỔNG (`keng-tong/`) có phiên bản riêng: v1 (chọn trang
 - ĐÃ DEPLOY: "Lương theo ngày" ở web Kẻng NV (mục Lương + nút ở Trang chủ): từng ngày/ca, giờ, tiền công, phạt trễ, tổng khớp phiếu lương; API /api/luong/days; src/cloud/luong-ngay.js; test/luong-ngay.test.js.
 
 - ĐÃ DUYỆT, deploy: Bảng lương (QL Nhân Sự) → bấm nhân viên → "Xem lịch tháng": ô màu theo trạng thái + giờ công + tiền, bấm ngày xem ca, tải Excel; API /api/luong/lich; lichThang() trong src/cloud/luong-ngay.js.
+
+- ĐÃ DUYỆT, deploy: Lịch tháng CHUYỂN sang Bảng công (bấm nhân viên): bấm ngày → Sửa/Thêm chấm công (quyền chấm công) và Thưởng/phạt theo ngày (ghi chú "dd/mm lý do" trong nv_adjustments, không đổi DB); tháng đã chốt thì khóa.
